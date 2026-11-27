@@ -1,0 +1,79 @@
+Add builtins.penixShare: evaluate a value once per key and share it for the
+lifetime of the evaluator (one nix invocation, or a resident penix-evald).
+
+diff --git a/src/libexpr/eval.cc b/src/libexpr/eval.cc
+index ad22f54..645578a 100644
+--- a/src/libexpr/eval.cc
++++ b/src/libexpr/eval.cc
+@@ -287,6 +287,7 @@ EvalState::EvalState(
+     std::shared_ptr<Store> buildStore)
+     : fetchSettings{fetchSettings}
+     , settings{settings}
++    , sharedValues(make_ref<decltype(sharedValues)::element_type>())
+     , symbols(StaticEvalSymbols::staticSymbolTable())
+     , repair(NoRepair)
+     , storeFS(makeMountedSourceAccessor({
+diff --git a/src/libexpr/include/nix/expr/eval.hh b/src/libexpr/include/nix/expr/eval.hh
+index d2dd92d..37767a2 100644
+--- a/src/libexpr/include/nix/expr/eval.hh
++++ b/src/libexpr/include/nix/expr/eval.hh
+@@ -383,6 +383,13 @@ public:
+     const fetchers::Settings & fetchSettings;
+     const EvalSettings & settings;
+ 
++    /**
++     * Values shared by key with `builtins.penixShare`, for the lifetime of
++     * this evaluator. The stored value is the caller's own thunk, so forcing
++     * it once makes the result visible to every later caller with the key.
++     */
++    const ref<boost::concurrent_flat_map<std::string, RootValue>> sharedValues;
++
+     SymbolTable symbols;
+     PosTable positions;
+ 
+diff --git a/src/libexpr/primops.cc b/src/libexpr/primops.cc
+index 4b8cc5e..4e4d4cc 100644
+--- a/src/libexpr/primops.cc
++++ b/src/libexpr/primops.cc
+@@ -1278,6 +1278,41 @@ static RegisterPrimOp primop_getEnv({
+ });
+ 
+ /* Evaluate the first argument, then return the second argument. */
++static void prim_penixShare(EvalState & state, const PosIdx pos, Value ** args, Value & v)
++{
++    NixStringContext context;
++    std::string key(state.forceString(
++        *args[0], context, pos, "while evaluating the first argument passed to builtins.penixShare"));
++    Value * shared = nullptr;
++    state.sharedValues->try_emplace_and_cvisit(
++        key,
++        RootValue(nullptr),
++        [&](auto & i) {
++            *i.second = args[1];
++            shared = args[1];
++        },
++        [&](auto & i) { shared = *i.second; });
++    state.forceValue(*shared, pos);
++    v = *shared;
++}
++
++static RegisterPrimOp primop_penixShare({
++    .name = "__penixShare",
++    .args = {"key", "value"},
++    .doc = R"(
++      Return *value*, sharing it with every earlier and later call that
++      passes the same *key* to this evaluator. The first call's *value* is
++      evaluated once; later calls with the key get that result and their own
++      *value* is never evaluated.
++
++      *key* must determine *value* completely. Within one `nix` invocation
++      this shares identical computations, such as a package set used by
++      several NixOS configurations; a resident evaluator (`penix-evald`)
++      keeps the shared values across evaluations.
++    )",
++    .impl = prim_penixShare,
++});
++
+ static void prim_seq(EvalState & state, const PosIdx pos, Value ** args, Value & v)
+ {
+     state.forceValue(*args[0], pos);

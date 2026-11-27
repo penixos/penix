@@ -1,18 +1,17 @@
+mod client;
 mod ffi;
 
-use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_char, c_uint, c_void};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::path::Path;
+use std::process::ExitCode;
 use std::ptr;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use client::{request, socket_path};
 use ffi::*;
 
 const USAGE: &str = "\
@@ -23,22 +22,12 @@ usage: penix-evald <command>
   serve [SOCKET]     run the resident evaluator in the foreground
   stop               stop the resident evaluator
 
-The evaluator keeps one evaluation state alive and memoises values passed to
-`builtins.penixShare KEY VALUE`, so a package set keyed by everything that
-determines it is evaluated once and reused by later evaluations.
+The evaluator keeps one evaluation state alive, so values shared with
+`builtins.penixShare KEY VALUE` (unchanged flake inputs, PenixOS's package
+set) are evaluated once and reused by later evaluations.
 ";
 
 const IDLE_EXIT: Duration = Duration::from_secs(30 * 60);
-const MEMO_ENTRIES: usize = 4;
-
-struct Memo {
-    entries: VecDeque<(String, usize)>,
-}
-
-static MEMO: Mutex<Memo> = Mutex::new(Memo {
-    entries: VecDeque::new(),
-});
-
 static LAST_ACTIVITY: AtomicU64 = AtomicU64::new(0);
 
 fn now_secs() -> u64 {
@@ -60,50 +49,6 @@ unsafe fn read_string(ctx: *mut nix_c_context, value: *const nix_value) -> Optio
     (rc == NIX_OK).then_some(out)
 }
 
-unsafe extern "C" fn prim_share(
-    _user_data: *mut c_void,
-    ctx: *mut nix_c_context,
-    state: *mut EvalState,
-    args: *mut *mut nix_value,
-    ret: *mut nix_value,
-) {
-    unsafe {
-        let key_value = *args;
-        let value = *args.add(1);
-        if nix_value_force(ctx, state, key_value) != NIX_OK {
-            return;
-        }
-        let Some(key) = read_string(ctx, key_value) else {
-            return;
-        };
-        let cached = MEMO
-            .lock()
-            .expect("memo lock")
-            .entries
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| *v);
-        if let Some(cached) = cached {
-            nix_copy_value(ctx, ret, cached as *const nix_value);
-            return;
-        }
-        if nix_value_force(ctx, state, value) != NIX_OK {
-            return;
-        }
-        nix_value_incref(ctx, value);
-        {
-            let mut memo = MEMO.lock().expect("memo lock");
-            if memo.entries.len() >= MEMO_ENTRIES
-                && let Some((_, old)) = memo.entries.pop_front()
-            {
-                nix_value_decref(ctx, old as *mut nix_value);
-            }
-            memo.entries.push_back((key, value as usize));
-        }
-        nix_copy_value(ctx, ret, value);
-    }
-}
-
 struct Evaluator {
     ctx: *mut nix_c_context,
     store: *mut Store,
@@ -119,12 +64,14 @@ fn cstring(s: &str) -> Result<CString, String> {
 impl Evaluator {
     fn error(&self) -> String {
         unsafe {
-            let msg = nix_err_msg(ptr::null_mut(), self.ctx, ptr::null_mut());
+            let scratch = nix_c_context_create();
+            let msg = nix_err_msg(scratch, self.ctx, ptr::null_mut());
             let text = if msg.is_null() {
                 "unknown Nix error".to_owned()
             } else {
                 CStr::from_ptr(msg).to_string_lossy().into_owned()
             };
+            nix_c_context_free(scratch);
             nix_clear_err(self.ctx);
             text
         }
@@ -162,24 +109,6 @@ impl Evaluator {
             let key = cstring("extra-experimental-features")?;
             let value = cstring("nix-command flakes")?;
             ev.check(nix_setting_set(ctx, key.as_ptr(), value.as_ptr()))?;
-
-            let name = cstring("penixShare")?;
-            let doc = cstring(
-                "Return VALUE, evaluated once per KEY and shared by every later evaluation in this evaluator. KEY must determine VALUE completely.",
-            )?;
-            let arg_key = cstring("key")?;
-            let arg_value = cstring("value")?;
-            let mut arg_names = [arg_key.as_ptr(), arg_value.as_ptr(), ptr::null()];
-            let primop = ev.nonnull(nix_alloc_primop(
-                ctx,
-                prim_share,
-                2,
-                name.as_ptr(),
-                arg_names.as_mut_ptr(),
-                doc.as_ptr(),
-                ptr::null_mut(),
-            ))?;
-            ev.check(nix_register_primop(ctx, primop))?;
 
             ev.store = ev.nonnull(nix_store_open(ctx, ptr::null(), ptr::null_mut()))?;
             ev.fetch_settings = ev.nonnull(nix_fetchers_settings_new(ctx))?;
@@ -275,10 +204,13 @@ impl Evaluator {
             for name in names {
                 let c = cstring(name)?;
                 let next = nix_get_attr_byname(self.ctx, value, self.state, c.as_ptr());
+                if next.is_null() {
+                    let error = self.error();
+                    nix_value_decref(self.ctx, value);
+                    return Err(format!("while selecting '{name}': {error}"));
+                }
                 nix_value_decref(self.ctx, value);
-                value = self
-                    .nonnull(next)
-                    .map_err(|e| format!("while selecting '{name}': {e}"))?;
+                value = next;
             }
             let drv = read_string(self.ctx, value).ok_or_else(|| self.error());
             nix_value_decref(self.ctx, value);
@@ -309,22 +241,6 @@ fn attr_path(fragment: &str) -> Result<Vec<String>, String> {
         return Err(format!("empty attribute name in '{fragment}'"));
     }
     Ok(parts)
-}
-
-fn socket_path() -> PathBuf {
-    const MAX_SOCKET_PATH: usize = 100;
-    let uid = unsafe { libc::getuid() };
-    let name = format!("penix-evald-{uid}.sock");
-    [
-        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
-        Some(std::env::temp_dir()),
-        Some(PathBuf::from("/tmp")),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|dir| dir.join(&name))
-    .find(|path| path.as_os_str().len() < MAX_SOCKET_PATH)
-    .unwrap_or_else(|| PathBuf::from("/tmp").join(name))
 }
 
 fn handle(ev: &mut Evaluator, stream: UnixStream) -> Result<bool, String> {
@@ -412,60 +328,6 @@ fn serve(socket: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn connect_or_spawn(socket: &Path) -> Result<UnixStream, String> {
-    if let Ok(stream) = UnixStream::connect(socket) {
-        return Ok(stream);
-    }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let log_path = socket.with_extension("log");
-    let log =
-        std::fs::File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
-    let mut command = Command::new(exe);
-    command
-        .arg("serve")
-        .arg(socket)
-        .stdin(Stdio::null())
-        .stdout(log.try_clone().map_err(|e| e.to_string())?)
-        .stderr(log);
-    unsafe {
-        command.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
-    command
-        .spawn()
-        .map_err(|e| format!("starting the evaluator: {e}"))?;
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        if let Ok(stream) = UnixStream::connect(socket) {
-            return Ok(stream);
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    Err(format!(
-        "the evaluator did not start; see {}",
-        log_path.display()
-    ))
-}
-
-fn request(socket: &Path, line: &str) -> Result<String, String> {
-    let mut stream = connect_or_spawn(socket)?;
-    stream
-        .write_all(line.as_bytes())
-        .map_err(|e| e.to_string())?;
-    let mut reply = String::new();
-    stream
-        .read_to_string(&mut reply)
-        .map_err(|e| e.to_string())?;
-    let reply = reply.trim_end_matches('\n');
-    match reply.split_once('\t') {
-        Some(("ok", value)) => Ok(value.to_owned()),
-        Some(("err", message)) => Err(message.replace('\u{1f}', "\n")),
-        _ => Err(format!("unexpected reply from the evaluator: '{reply}'")),
-    }
-}
-
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args
@@ -474,13 +336,7 @@ fn main() -> ExitCode {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        ["eval", installable] => std::env::current_dir()
-            .map_err(|e| e.to_string())
-            .and_then(|cwd| {
-                let cwd = cwd.to_string_lossy();
-                request(&socket_path(), &format!("eval\t{cwd}\t{installable}\n"))
-            })
-            .map(|drv| println!("{drv}")),
+        ["eval", installable] => client::eval(installable).map(|drv| println!("{drv}")),
         ["serve"] => serve(&socket_path()),
         ["serve", socket] => serve(Path::new(socket)),
         ["stop"] => {

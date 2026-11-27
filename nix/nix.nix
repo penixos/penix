@@ -8,6 +8,8 @@ let
 
   components = ((nix-src.lib.makeComponents { inherit pkgs; }).overrideSource nix-src).appendPatches [
     ./patches/fingerprint-locked-path-inputs.patch
+    ./patches/penix-share-primop.patch
+    ./patches/share-unchanged-flake-inputs.patch
   ];
 
   withoutSentry = old: {
@@ -19,6 +21,7 @@ let
 in
 components.overrideScope (
   final: prev: {
+    withUnityBuild = false;
     nix-store = prev.nix-store.override { enableWasm = false; };
     nix-expr = prev.nix-expr.override { enableWasm = false; };
     nix-fetchers = prev.nix-fetchers.override (args: {

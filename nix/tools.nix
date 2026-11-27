@@ -68,7 +68,7 @@ in
     penix-harness-clippy = clippy penix-harness;
     penix-evald-clippy = clippy penix-evald;
     rust-fmt = pkgs.runCommand "penix-rust-fmt" { nativeBuildInputs = [ pkgs.rustfmt ]; } ''
-      rustfmt --check --edition 2024 ${../src/penix-harness/src}/main.rs ${../src/penix-evald/src}/main.rs
+      rustfmt --check --edition 2024 ${../src/penix-harness/src}/main.rs ${../src/penix-evald/src}/main.rs ${../src/penix-evald/src}/bin/penixos-rebuild.rs
       touch $out
     '';
     nix-fmt =

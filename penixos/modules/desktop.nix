@@ -44,7 +44,7 @@ in
       pkgs.git
     ];
     environment.etc."xdg/hypr/hyprland.conf".text = ''
-      exec-once = ${lib.getExe cfg.terminal} ${lib.getExe pkgs.claude-code}
+      exec-once = ${lib.getExe cfg.terminal} ${pkgs.runtimeShell} -c 'cd ${config.penixos.claude.configDirectory} && exec ${lib.getExe pkgs.claude-code}'
     '';
     users.users.${cfg.user} = {
       isNormalUser = true;

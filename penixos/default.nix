@@ -1,6 +1,8 @@
 {
   lib,
   nixpkgs,
+  penixFor,
+  penixSource,
 }:
 let
   pkgsFor =
@@ -26,6 +28,10 @@ let
       modules = [
         nixpkgs.nixosModules.readOnlyPkgs
         { nixpkgs.pkgs = pkgsFor { inherit system unfree; }; }
+        {
+          nix.package = lib.mkDefault (penixFor system).nix;
+          environment.systemPackages = [ (penixFor system).penix-evald ];
+        }
         nixosModules.default
       ]
       ++ modules;
@@ -35,14 +41,87 @@ let
     slim = ./modules/slim.nix;
     fast = ./modules/fast.nix;
     desktop = ./modules/desktop.nix;
+    claude = ./modules/claude.nix;
+    image = ./modules/image.nix;
+    installer = ./modules/installer.nix;
     default = {
       imports = [
         slim
         fast
         desktop
+        claude
       ];
     };
   };
+
+  hostModule = {
+    networking.hostName = "penixos";
+    system.stateVersion = lib.trivial.release;
+  };
+
+  configTemplate =
+    system:
+    let
+      pkgs = pkgsFor { inherit system; };
+    in
+    pkgs.runCommand "penixos-config"
+      {
+        flake = ''
+          {
+            inputs.penix.url = "path:${penixSource}";
+            outputs =
+              { penix, ... }:
+              {
+                nixosConfigurations.penixos = penix.lib.penixos.nixosSystem {
+                  system = "${system}";
+                  modules = [
+                    penix.nixosModules.penixos-image
+                    ./host.nix
+                  ];
+                };
+              };
+          }
+        '';
+        host = ''
+          { ... }:
+          {
+            networking.hostName = "penixos";
+            system.stateVersion = "${lib.trivial.release}";
+          }
+        '';
+        passAsFile = [
+          "flake"
+          "host"
+        ];
+      }
+      ''
+        mkdir $out
+        cp $flakePath $out/flake.nix
+        cp $hostPath $out/host.nix
+      '';
+
+  imageSystem =
+    system:
+    nixosSystem {
+      inherit system;
+      modules = [
+        nixosModules.image
+        hostModule
+        { penixos.image.configTemplate = configTemplate system; }
+      ];
+    };
+
+  installerSystem =
+    system:
+    nixpkgs.lib.nixosSystem {
+      modules = [
+        nixpkgs.nixosModules.readOnlyPkgs
+        { nixpkgs.pkgs = pkgsFor { inherit system; }; }
+        nixosModules.slim
+        nixosModules.installer
+        { penixos.installer.image = (imageSystem system).config.system.build.image; }
+      ];
+    };
 
   example = system: {
     inherit system;
@@ -64,17 +143,32 @@ let
   };
 in
 {
-  lib.penixos = { inherit nixosSystem pkgsFor; };
+  lib.penixos = {
+    inherit
+      nixosSystem
+      pkgsFor
+      imageSystem
+      installerSystem
+      configTemplate
+      ;
+  };
 
   nixosModules = {
     penixos = nixosModules.default;
     penixos-slim = nixosModules.slim;
     penixos-fast = nixosModules.fast;
     penixos-desktop = nixosModules.desktop;
+    penixos-claude = nixosModules.claude;
+    penixos-image = nixosModules.image;
+    penixos-installer = nixosModules.installer;
   };
 
   nixosConfigurations = {
     penixos-x86_64 = nixosSystem (example "x86_64-linux");
     penixos-aarch64 = nixosSystem (example "aarch64-linux");
+    penixos-image-x86_64 = imageSystem "x86_64-linux";
+    penixos-image-aarch64 = imageSystem "aarch64-linux";
+    penixos-installer-x86_64 = installerSystem "x86_64-linux";
+    penixos-installer-aarch64 = installerSystem "aarch64-linux";
   };
 }

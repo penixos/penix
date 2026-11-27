@@ -1,8 +1,16 @@
-{ lib, ... }:
+{ lib, pkgs, ... }:
 let
   fast = lib.mkOverride 900;
+
+  switchToConfiguration = pkgs.switch-to-configuration-ng.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [ ../patches/switch-skip-unchanged-user-units.patch ];
+  });
 in
 {
+  system.activatableSystemBuilderCommands = lib.mkAfter ''
+    ln -sfn ${lib.getExe switchToConfiguration} $out/bin/.switch-to-configuration-wrapped
+  '';
+
   system.etc.overlay.enable = fast true;
   services.userborn.enable = fast true;
   system.nixos-init.enable = fast true;

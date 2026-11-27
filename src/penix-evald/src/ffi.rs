@@ -13,7 +13,6 @@ opaque!(
     Store,
     EvalState,
     nix_value,
-    PrimOp,
     nix_eval_state_builder,
     nix_fetchers_settings,
     nix_flake_settings,
@@ -29,16 +28,9 @@ pub const NIX_OK: nix_err = 0;
 pub type nix_get_string_callback =
     unsafe extern "C" fn(start: *const c_char, n: c_uint, user_data: *mut c_void);
 
-pub type PrimOpFun = unsafe extern "C" fn(
-    user_data: *mut c_void,
-    context: *mut nix_c_context,
-    state: *mut EvalState,
-    args: *mut *mut nix_value,
-    ret: *mut nix_value,
-);
-
 unsafe extern "C" {
     pub fn nix_c_context_create() -> *mut nix_c_context;
+    pub fn nix_c_context_free(context: *mut nix_c_context);
     pub fn nix_err_msg(
         context: *mut nix_c_context,
         read: *const nix_c_context,
@@ -74,29 +66,7 @@ unsafe extern "C" {
         builder: *mut nix_eval_state_builder,
     ) -> *mut EvalState;
 
-    pub fn nix_alloc_primop(
-        context: *mut nix_c_context,
-        fun: PrimOpFun,
-        arity: c_int,
-        name: *const c_char,
-        args: *mut *const c_char,
-        doc: *const c_char,
-        user_data: *mut c_void,
-    ) -> *mut PrimOp;
-    pub fn nix_register_primop(context: *mut nix_c_context, primop: *mut PrimOp) -> nix_err;
-
-    pub fn nix_value_force(
-        context: *mut nix_c_context,
-        state: *mut EvalState,
-        value: *mut nix_value,
-    ) -> nix_err;
-    pub fn nix_value_incref(context: *mut nix_c_context, value: *mut nix_value) -> nix_err;
     pub fn nix_value_decref(context: *mut nix_c_context, value: *mut nix_value) -> nix_err;
-    pub fn nix_copy_value(
-        context: *mut nix_c_context,
-        value: *mut nix_value,
-        source: *const nix_value,
-    ) -> nix_err;
     pub fn nix_get_string(
         context: *mut nix_c_context,
         value: *const nix_value,

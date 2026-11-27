@@ -1,0 +1,24 @@
+Skip reloading user managers when the user units did not change.
+
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -2378,8 +2378,17 @@
+         .remove_match(reloading_token)
+         .context("Failed to cleanup systemd Reloading match")?;
+ 
+-    // Reload user units
+-    match logind.list_users() {
++    // Reload user units, unless they did not change: every user manager
++    // then already runs exactly what the new configuration would give it.
++    let user_units = |system: &Path| std::fs::canonicalize(system.join("etc/systemd/user")).ok();
++    let user_units_unchanged = matches!(
++        (user_units(&old_toplevel), user_units(&toplevel)),
++        (Some(old), Some(new)) if old == new
++    );
++    if user_units_unchanged {
++        eprintln!("user units unchanged, not reloading user managers");
++    }
++    match logind.list_users().map(|users| if user_units_unchanged { Vec::new() } else { users }) {
+         Err(err) => {
+             eprintln!("Unable to list users with logind: {err}");
+             exit_code = 4;

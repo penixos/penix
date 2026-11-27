@@ -1,0 +1,28 @@
+Fingerprint locked path inputs by their NAR hash, so mounting one consults
+the fetcher cache instead of re-hashing the whole tree on every evaluation.
+
+diff --git a/src/libfetchers/path.cc b/src/libfetchers/path.cc
+index 9844c7a84..7aee59751 100644
+--- a/src/libfetchers/path.cc
++++ b/src/libfetchers/path.cc
+@@ -128,6 +128,20 @@ struct PathInputScheme : InputScheme
+         return (bool) input.getNarHash();
+     }
+ 
++    /* A locked path input is identified by its NAR hash, exactly like a
++       tarball. Without a fingerprint, mounting a locked path input (which
++       is served from the store path computed from that hash) re-hashes the
++       whole tree on every evaluation because the fetcher cache cannot be
++       consulted. The resulting string matches the fingerprint that
++       getAccessor() assigns ("path:<narHash>"), so both routes share one
++       cache entry. */
++    std::optional<std::string> getFingerprint(Store & store, const Input & input) const override
++    {
++        if (auto narHash = input.getNarHash())
++            return narHash->to_string(HashFormat::SRI, true);
++        return std::nullopt;
++    }
++
+     std::filesystem::path getAbsPath(const Input & input) const
+     {
+         std::filesystem::path path = getStrAttr(input.attrs, "path");

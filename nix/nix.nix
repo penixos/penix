@@ -1,0 +1,29 @@
+{
+  lib,
+  nix-src,
+  system,
+}:
+let
+  pkgs = import nix-src.inputs.nixpkgs { inherit system; };
+
+  components = ((nix-src.lib.makeComponents { inherit pkgs; }).overrideSource nix-src).appendPatches [
+    ./patches/fingerprint-locked-path-inputs.patch
+  ];
+
+  withoutSentry = old: {
+    buildInputs = lib.filter (p: (p.pname or "") != "sentry-native") (old.buildInputs or [ ]);
+    mesonFlags = map (flag: if flag == "-Dsentry=enabled" then "-Dsentry=disabled" else flag) (
+      lib.filter (flag: !lib.hasPrefix "-Dcrashpad-handler=" flag) old.mesonFlags
+    );
+  };
+in
+components.overrideScope (
+  final: prev: {
+    nix-store = prev.nix-store.override { enableWasm = false; };
+    nix-expr = prev.nix-expr.override { enableWasm = false; };
+    nix-fetchers = prev.nix-fetchers.override (args: {
+      libgit2 = args.libgit2.overrideAttrs { doCheck = !pkgs.stdenv.hostPlatform.isDarwin; };
+    });
+    nix-cli = prev.nix-cli.overrideAttrs withoutSentry;
+  }
+)

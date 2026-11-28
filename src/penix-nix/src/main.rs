@@ -39,14 +39,78 @@ const COMMON_OPTIONS: &[&str] = &["--log-format"];
 
 #[derive(Debug, PartialEq)]
 enum Plan {
-    Build { installable: Option<usize> },
-    Raw { installable: usize },
+    Build {
+        installables: Vec<usize>,
+    },
+    Raw {
+        installable: usize,
+    },
+    Json {
+        installable: usize,
+    },
+    Develop {
+        installable: Option<usize>,
+        insert_at: usize,
+    },
+    Run {
+        installable: Option<usize>,
+        program_args: usize,
+    },
 }
+
+#[derive(Clone, Copy, PartialEq)]
+enum Subcommand {
+    Build,
+    Shell,
+    Develop,
+    Run,
+    Eval,
+}
+
+const SHELL_SWITCHES: &[&str] = &[
+    "-L",
+    "--print-build-logs",
+    "--keep-going",
+    "-K",
+    "--keep-failed",
+    "--fallback",
+    "--ignore-environment",
+];
+const SHELL_OPTIONS: &[&str] = &["-j", "--max-jobs", "--cores", "--keep", "--unset"];
+const DEVELOP_SWITCHES: &[&str] = &[
+    "-L",
+    "--print-build-logs",
+    "--keep-going",
+    "-K",
+    "--keep-failed",
+    "--fallback",
+    "--ignore-environment",
+    "--unpack",
+    "--configure",
+    "--build",
+    "--check",
+    "--install",
+    "--installcheck",
+];
+const DEVELOP_OPTIONS: &[&str] = &[
+    "-j",
+    "--max-jobs",
+    "--cores",
+    "--keep",
+    "--unset",
+    "--phase",
+];
 
 fn neutral_features(value: &str) -> bool {
     value
         .split_whitespace()
         .all(|feature| feature == "nix-command" || feature == "flakes")
+}
+
+fn flake_installable(target: &str) -> bool {
+    (target == "." || target.contains('#'))
+        && !target.contains('^')
+        && !target.starts_with("/nix/store/")
 }
 
 fn plan(args: &[String]) -> Option<Plan> {
@@ -57,22 +121,49 @@ fn plan(args: &[String]) -> Option<Plan> {
         }
         i += 2;
     }
-    let build = match args.get(i)?.as_str() {
-        "build" => true,
-        "eval" => false,
+    let subcommand = match args.get(i)?.as_str() {
+        "build" => Subcommand::Build,
+        "shell" => Subcommand::Shell,
+        "develop" => Subcommand::Develop,
+        "run" => Subcommand::Run,
+        "eval" => Subcommand::Eval,
         _ => return None,
     };
+    let (switches, options): (&[&str], &[&str]) = match subcommand {
+        Subcommand::Build => (BUILD_SWITCHES, BUILD_OPTIONS),
+        Subcommand::Shell => (SHELL_SWITCHES, SHELL_OPTIONS),
+        Subcommand::Develop => (DEVELOP_SWITCHES, DEVELOP_OPTIONS),
+        Subcommand::Run | Subcommand::Eval => (&[], &[]),
+    };
     i += 1;
-    let mut installable = None;
-    let mut raw = false;
+    let mut installables = Vec::new();
+    let mut output = None;
+    let mut command_at = None;
+    let mut program_args = None;
     while i < args.len() {
         let arg = args[i].as_str();
-        if arg == "--" {
-            if i + 2 != args.len() || installable.is_some() {
+        let takes_command = matches!(subcommand, Subcommand::Shell | Subcommand::Develop);
+        if takes_command && (arg == "-c" || arg == "--command") {
+            args.get(i + 1)?;
+            command_at = Some(i);
+            break;
+        }
+        if subcommand == Subcommand::Run && !installables.is_empty() {
+            program_args = Some(if arg == "--" { i + 1 } else { i });
+            if arg != "--" && args[i..].iter().any(|a| a.starts_with('-')) {
                 return None;
             }
-            installable = Some(i + 1);
             break;
+        }
+        if arg == "--" {
+            if matches!(subcommand, Subcommand::Build | Subcommand::Eval) {
+                if i + 2 != args.len() || !installables.is_empty() {
+                    return None;
+                }
+                installables.push(i + 1);
+                break;
+            }
+            return None;
         }
         if arg == "--extra-experimental-features" {
             if !neutral_features(args.get(i + 1)?) {
@@ -81,30 +172,49 @@ fn plan(args: &[String]) -> Option<Plan> {
             i += 2;
             continue;
         }
-        if COMMON_OPTIONS.contains(&arg) || (build && BUILD_OPTIONS.contains(&arg)) {
+        if COMMON_OPTIONS.contains(&arg) || options.contains(&arg) {
             args.get(i + 1)?;
             i += 2;
             continue;
         }
-        if COMMON_SWITCHES.contains(&arg) || (build && BUILD_SWITCHES.contains(&arg)) {
-        } else if !build && arg == "--raw" {
-            raw = true;
-        } else if arg.starts_with('-') || installable.replace(i).is_some() {
+        if COMMON_SWITCHES.contains(&arg) || switches.contains(&arg) {
+        } else if subcommand == Subcommand::Eval && (arg == "--raw" || arg == "--json") {
+            if output.replace(arg).is_some() {
+                return None;
+            }
+        } else if arg.starts_with('-') {
             return None;
+        } else {
+            installables.push(i);
         }
         i += 1;
     }
-    if let Some(ix) = installable {
-        let target = args[ix].as_str();
-        let flake = target != "." && !target.contains('#');
-        if flake || target.contains('^') || target.starts_with("/nix/store/") {
-            return None;
-        }
+    if !installables.iter().all(|&ix| flake_installable(&args[ix])) {
+        return None;
     }
-    match (build, installable) {
-        (true, installable) => Some(Plan::Build { installable }),
-        (false, Some(installable)) if raw => Some(Plan::Raw { installable }),
-        _ => None,
+    match subcommand {
+        Subcommand::Build => Some(Plan::Build { installables }),
+        Subcommand::Shell if !installables.is_empty() => Some(Plan::Build { installables }),
+        Subcommand::Shell => None,
+        Subcommand::Develop if installables.len() <= 1 => Some(Plan::Develop {
+            installable: installables.first().copied(),
+            insert_at: command_at.unwrap_or(args.len()),
+        }),
+        Subcommand::Develop => None,
+        Subcommand::Run if installables.len() <= 1 => Some(Plan::Run {
+            installable: installables.first().copied(),
+            program_args: program_args.unwrap_or(args.len()),
+        }),
+        Subcommand::Run => None,
+        Subcommand::Eval => match (installables.as_slice(), output) {
+            ([installable], Some("--raw")) => Some(Plan::Raw {
+                installable: *installable,
+            }),
+            ([installable], Some("--json")) => Some(Plan::Json {
+                installable: *installable,
+            }),
+            _ => None,
+        },
     }
 }
 
@@ -224,36 +334,103 @@ fn main() -> ExitCode {
         return real_nix(&args);
     };
     match plan {
-        Plan::Build { installable } => {
+        Plan::Build { installables } => {
+            let mut args = args.clone();
+            let targets: Vec<Option<usize>> = if installables.is_empty() {
+                vec![None]
+            } else {
+                installables.into_iter().map(Some).collect()
+            };
+            let mut derived = Vec::new();
+            for target in &targets {
+                let installable = target.map_or(".", |ix| args[ix].as_str());
+                match resolve("build", installable) {
+                    client::Resolved::Build { drv, outputs } => {
+                        derived.push((*target, format!("{drv}^{outputs}")))
+                    }
+                    _ => return real_nix(&args),
+                }
+            }
+            for (target, path) in derived {
+                match target {
+                    Some(ix) => args[ix] = path,
+                    None => args.push(path),
+                }
+            }
+            real_nix(&args)
+        }
+        Plan::Raw { installable } => match resolve("raw", &args[installable]) {
+            client::Resolved::Raw(value) => print_out(&value),
+            _ => real_nix(&args),
+        },
+        Plan::Json { installable } => match resolve("json", &args[installable]) {
+            client::Resolved::Raw(value) => print_out(&format!("{value}\n")),
+            _ => real_nix(&args),
+        },
+        Plan::Develop {
+            installable,
+            insert_at,
+        } => {
             let target = installable.map_or(".", |ix| args[ix].as_str());
-            match resolve("build", target) {
-                client::Resolved::Build { drv, outputs } => {
+            match resolve("develop", target) {
+                client::Resolved::Build { drv, .. } => {
                     let mut args = args.clone();
-                    let derived = format!("{drv}^{outputs}");
                     match installable {
-                        Some(ix) => args[ix] = derived,
-                        None => args.push(derived),
+                        Some(ix) => args[ix] = drv,
+                        None => args.insert(insert_at, drv),
                     }
                     real_nix(&args)
                 }
                 _ => real_nix(&args),
             }
         }
-        Plan::Raw { installable } => match resolve("raw", &args[installable]) {
-            client::Resolved::Raw(value) => {
-                let mut stdout = std::io::stdout().lock();
-                if stdout
-                    .write_all(value.as_bytes())
-                    .and_then(|()| stdout.flush())
-                    .is_err()
-                {
-                    return ExitCode::FAILURE;
+        Plan::Run {
+            installable,
+            program_args,
+        } => {
+            let target = installable.map_or(".", |ix| args[ix].as_str());
+            let client::Resolved::Run { program, context } = resolve("run", target) else {
+                return real_nix(&args);
+            };
+            if !context.is_empty() {
+                let features: Vec<&String> = args
+                    .windows(2)
+                    .take_while(|pair| pair[0] != "run")
+                    .filter(|pair| pair[0] == "--extra-experimental-features")
+                    .flat_map(|pair| pair.iter())
+                    .collect();
+                let status = Command::new(REAL_NIX)
+                    .arg0("nix")
+                    .args(features)
+                    .args(["build", "--no-link"])
+                    .args(&context)
+                    .status();
+                match status {
+                    Ok(status) if status.success() => {}
+                    Ok(status) => return ExitCode::from(status.code().unwrap_or(1) as u8),
+                    Err(_) => return real_nix(&args),
                 }
-                ExitCode::SUCCESS
             }
-            _ => real_nix(&args),
-        },
+            let error = Command::new(&program)
+                .arg0(&program)
+                .args(&args[program_args.min(args.len())..])
+                .exec();
+            eprintln!("error: unable to execute '{program}': {error}");
+            ExitCode::from(1)
+        }
     }
+}
+
+fn print_out(text: &str) -> ExitCode {
+    let mut stdout = std::io::stdout().lock();
+    if stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+        .is_err()
+    {
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
@@ -265,20 +442,87 @@ mod tests {
     }
 
     #[test]
-    fn only_flake_builds_and_raw_evals_with_evaluation_neutral_flags_are_resolved() {
+    fn commands_are_resolved_only_with_flake_installables_and_neutral_flags() {
         assert_eq!(
             plan(&args("build .#hello --no-link -o out -L")),
             Some(Plan::Build {
-                installable: Some(1)
+                installables: vec![1]
             })
         );
         assert_eq!(
             plan(&args("build")),
-            Some(Plan::Build { installable: None })
+            Some(Plan::Build {
+                installables: vec![]
+            })
+        );
+        assert_eq!(
+            plan(&args("build .#a .#b")),
+            Some(Plan::Build {
+                installables: vec![1, 2]
+            })
+        );
+        assert_eq!(
+            plan(&args("shell nixpkgs#jq nixpkgs#git -c jq --version")),
+            Some(Plan::Build {
+                installables: vec![1, 2]
+            })
         );
         assert_eq!(
             plan(&args("eval --raw nixpkgs#hello.name")),
             Some(Plan::Raw { installable: 2 })
+        );
+        assert_eq!(
+            plan(&args("eval --json .#x")),
+            Some(Plan::Json { installable: 2 })
+        );
+        assert_eq!(
+            plan(&args("develop")),
+            Some(Plan::Develop {
+                installable: None,
+                insert_at: 1
+            })
+        );
+        assert_eq!(
+            plan(&args("develop .#rust -c cargo build --release")),
+            Some(Plan::Develop {
+                installable: Some(1),
+                insert_at: 2
+            })
+        );
+        assert_eq!(
+            plan(&args("develop -c make")),
+            Some(Plan::Develop {
+                installable: None,
+                insert_at: 1
+            })
+        );
+        assert_eq!(
+            plan(&args("run .#tool -- --flag x")),
+            Some(Plan::Run {
+                installable: Some(1),
+                program_args: 3
+            })
+        );
+        assert_eq!(
+            plan(&args("run nixpkgs#hello world")),
+            Some(Plan::Run {
+                installable: Some(1),
+                program_args: 2
+            })
+        );
+        assert_eq!(
+            plan(&args("run .#a .#b")),
+            Some(Plan::Run {
+                installable: Some(1),
+                program_args: 2
+            })
+        );
+        assert_eq!(
+            plan(&args("run")),
+            Some(Plan::Run {
+                installable: None,
+                program_args: 1
+            })
         );
         let darwin_rebuild: Vec<String> = [
             "--extra-experimental-features",
@@ -294,7 +538,7 @@ mod tests {
         assert_eq!(
             plan(&darwin_rebuild),
             Some(Plan::Build {
-                installable: Some(6)
+                installables: vec![6]
             })
         );
         let other_feature: Vec<String> = [
@@ -307,12 +551,10 @@ mod tests {
         .to_vec();
         assert_eq!(plan(&other_feature), None);
         for passed in [
-            "build -- .#a .#b",
             "build .#a -- .#b",
             "build --",
             "eval nixpkgs#hello.name",
-            "eval --json .#x",
-            "build .#a .#b",
+            "eval --raw --json .#x",
             "build --impure .#a",
             "build --override-input nixpkgs . .#a",
             "build -f . hello",
@@ -320,8 +562,16 @@ mod tests {
             "build /nix/store/abc-x.drv^out",
             "build nixpkgs",
             "build -o",
-            "run .#a",
+            "shell",
+            "shell -k HOME nixpkgs#jq",
+            "shell -c",
+            "develop .#a .#b",
+            "develop --impure",
+            "develop --redirect .#a /tmp",
+            "run .#tool --flag",
+            "run --impure .#a",
             "--option x y build .#a",
+            "profile install .#a",
         ] {
             assert_eq!(plan(&args(passed)), None, "{passed}");
         }

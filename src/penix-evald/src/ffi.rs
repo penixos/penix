@@ -128,6 +128,13 @@ unsafe extern "C" {
         callback: nix_get_string_callback,
         user_data: *mut c_void,
     ) -> nix_err;
+    pub fn nix_locked_flake_read_path(
+        context: *mut nix_c_context,
+        locked: *mut nix_locked_flake,
+        path: *const c_char,
+        callback: nix_get_string_callback,
+        user_data: *mut c_void,
+    ) -> nix_err;
     pub fn nix_store_parse_path(
         context: *mut nix_c_context,
         store: *mut Store,

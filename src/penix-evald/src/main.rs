@@ -155,23 +155,38 @@ impl Evaluator {
             cwd,
             installable,
             Lock::Check,
-            |ev, outputs, fragment, fingerprint| unsafe {
-                let key = fingerprint.map(|fp| (fp, mode, fragment.to_owned()));
+            |ev, outputs, fragment, flake| unsafe {
+                if flake.nix_config {
+                    return Ok(Resolved::Pass("the flake declares nixConfig".into()));
+                }
+                if ev.has_attr(outputs, "schemas")? {
+                    return Ok(Resolved::Pass("the flake declares its own schemas".into()));
+                }
+                let key = flake.fingerprint.map(|fp| (fp, mode, fragment.to_owned()));
                 if let Some(answer) = key.as_ref().and_then(|key| ev.answers.get(key))
                     && ev.still_valid(answer)
                 {
                     return Ok(answer.clone());
                 }
-                let Some(value) = ev.find(outputs, &candidates(fragment, &system)?)? else {
+                let Some((value, schema)) =
+                    ev.find(outputs, &candidates(fragment, &system, mode.role())?)?
+                else {
                     return Ok(Resolved::Pass("no such flake output attribute".into()));
                 };
                 let result = match mode {
                     Mode::Build => ev.build_target(value),
                     Mode::Raw => ev.coerce_to_string(value).map(Resolved::Raw),
+                    Mode::Json => ev.json_of(value),
+                    Mode::Develop => ev.develop_target(value),
+                    Mode::Run => {
+                        ev.run_target(value, matches!(schema.as_str(), "apps" | "defaultApp"))
+                    }
                 };
                 nix_value_decref(ev.ctx, value);
-                if let (Some(key), Ok(answer @ (Resolved::Build { .. } | Resolved::Raw(_)))) =
-                    (key, &result)
+                if let (
+                    Some(key),
+                    Ok(answer @ (Resolved::Build { .. } | Resolved::Raw(_) | Resolved::Run { .. })),
+                ) = (key, &result)
                 {
                     ev.answers.insert(key, answer.clone());
                 }
@@ -219,7 +234,7 @@ impl Evaluator {
         cwd: &str,
         installable: &str,
         lock: Lock,
-        f: impl FnOnce(&mut Self, *mut nix_value, &str, Option<String>) -> Result<T, String>,
+        f: impl FnOnce(&mut Self, *mut nix_value, &str, FlakeInfo) -> Result<T, String>,
     ) -> Result<T, String> {
         unsafe {
             let flags = self.nonnull(nix_flake_reference_parse_flags_new(
@@ -238,7 +253,7 @@ impl Evaluator {
         cwd: &str,
         installable: &str,
         lock: Lock,
-        f: impl FnOnce(&mut Self, *mut nix_value, &str, Option<String>) -> Result<T, String>,
+        f: impl FnOnce(&mut Self, *mut nix_value, &str, FlakeInfo) -> Result<T, String>,
     ) -> Result<T, String> {
         unsafe {
             self.check(nix_flake_reference_parse_flags_set_base_directory(
@@ -293,7 +308,25 @@ impl Evaluator {
                     if !known {
                         nix_clear_err(self.ctx);
                     }
-                    let result = f(self, outputs, &fragment, known.then_some(fingerprint));
+                    let mut flake_nix = String::new();
+                    let nix_config = if nix_locked_flake_read_path(
+                        self.ctx,
+                        locked,
+                        c"flake.nix".as_ptr(),
+                        collect_string,
+                        (&mut flake_nix as *mut String).cast(),
+                    ) == NIX_OK
+                    {
+                        flake_nix.contains("nixConfig")
+                    } else {
+                        nix_clear_err(self.ctx);
+                        true
+                    };
+                    let info = FlakeInfo {
+                        fingerprint: known.then_some(fingerprint),
+                        nix_config,
+                    };
+                    let result = f(self, outputs, &fragment, info);
                     nix_value_decref(self.ctx, outputs);
                     result
                 });
@@ -356,7 +389,7 @@ impl Evaluator {
         &mut self,
         outputs: *mut nix_value,
         candidates: &[Vec<String>],
-    ) -> Result<Option<*mut nix_value>, String> {
+    ) -> Result<Option<(*mut nix_value, String)>, String> {
         unsafe {
             'candidate: for path in candidates {
                 let mut value = outputs;
@@ -378,7 +411,7 @@ impl Evaluator {
                     value = next?;
                 }
                 if value != outputs {
-                    return Ok(Some(value));
+                    return Ok(Some((value, path[0].clone())));
                 }
             }
             Ok(None)
@@ -489,6 +522,105 @@ impl Evaluator {
         }
     }
 
+    unsafe fn apply_to_string(
+        &mut self,
+        expr: &str,
+        value: *mut nix_value,
+    ) -> Result<String, String> {
+        unsafe {
+            let f = self.nonnull(nix_alloc_value(self.ctx, self.state))?;
+            let out = self.nonnull(nix_alloc_value(self.ctx, self.state));
+            let result = out.and_then(|out| {
+                let expr = cstring(expr)?;
+                let base = cstring("/")?;
+                let r = self
+                    .check(nix_expr_eval_from_string(
+                        self.ctx,
+                        self.state,
+                        expr.as_ptr(),
+                        base.as_ptr(),
+                        f,
+                    ))
+                    .and_then(|()| self.check(nix_value_call(self.ctx, self.state, f, value, out)))
+                    .and_then(|()| self.check(nix_value_force(self.ctx, self.state, out)))
+                    .and_then(|()| read_string(self.ctx, out).ok_or_else(|| self.error()));
+                nix_value_decref(self.ctx, out);
+                r
+            });
+            nix_value_decref(self.ctx, f);
+            result
+        }
+    }
+
+    unsafe fn json_of(&mut self, value: *mut nix_value) -> Result<Resolved, String> {
+        const EXPR: &str = r#"v:
+          let
+            hasPath = x:
+              if builtins.isPath x then true
+              else if builtins.isList x then builtins.any hasPath x
+              else if builtins.isAttrs x then
+                (if x ? __toString then false
+                 else if x ? outPath then hasPath x.outPath
+                 else builtins.any hasPath (builtins.attrValues x))
+              else false;
+          in if hasPath v then "" else "1" + builtins.toJSON v"#;
+        let json = unsafe { self.apply_to_string(EXPR, value)? };
+        Ok(match json.strip_prefix('1') {
+            Some(json) => Resolved::Raw(json.to_owned()),
+            None => Resolved::Pass("the value contains paths".into()),
+        })
+    }
+
+    unsafe fn develop_target(&mut self, value: *mut nix_value) -> Result<Resolved, String> {
+        unsafe {
+            if self.string_attr(value, "type")?.as_deref() != Some("derivation") {
+                return Ok(Resolved::Pass("not a derivation".into()));
+            }
+            match self.string_attr(value, "drvPath")? {
+                Some(drv) => Ok(Resolved::Build {
+                    drv,
+                    outputs: Vec::new(),
+                }),
+                None => Ok(Resolved::Pass("drvPath is not a string".into())),
+            }
+        }
+    }
+
+    unsafe fn run_target(&mut self, value: *mut nix_value, app: bool) -> Result<Resolved, String> {
+        const APP: &str = r#"v:
+          if (v.type or null) != "app" then "" else
+          let
+            context = builtins.getContext v.program;
+            paths = builtins.concatLists (builtins.attrValues (builtins.mapAttrs (path: info:
+              (if info.path or false then [ path ] else [ ])
+              ++ (if info.allOutputs or false then [ "${path}^*" ] else [ ])
+              ++ map (output: "${path}^${output}") (info.outputs or [ ])) context));
+          in builtins.concatStringsSep "
+" ([ (builtins.unsafeDiscardStringContext v.program) ] ++ paths)"#;
+        const PACKAGE: &str = r#"v:
+          if (v.type or null) != "derivation" then "" else
+          let
+            main = if v ? meta && v.meta ? mainProgram then v.meta.mainProgram
+              else if v ? pname then v.pname
+              else (builtins.parseDrvName v.name).name;
+          in builtins.concatStringsSep "
+" [
+            (builtins.unsafeDiscardStringContext "${v.outPath}/bin/${main}")
+            "${builtins.unsafeDiscardStringContext v.drvPath}^${v.outputName}"
+          ]"#;
+        let text = unsafe { self.apply_to_string(if app { APP } else { PACKAGE }, value)? };
+        let mut lines = text.lines();
+        match lines.next() {
+            Some(program) if program.starts_with("/nix/store/") => Ok(Resolved::Run {
+                program: program.to_owned(),
+                context: lines.map(str::to_owned).collect(),
+            }),
+            _ => Ok(Resolved::Pass(
+                "not an app or derivation in the store".into(),
+            )),
+        }
+    }
+
     unsafe fn coerce_to_string(&mut self, value: *mut nix_value) -> Result<String, String> {
         unsafe {
             let f = self.nonnull(nix_alloc_value(self.ctx, self.state))?;
@@ -526,36 +658,102 @@ enum Lock {
 enum Mode {
     Build,
     Raw,
+    Json,
+    Develop,
+    Run,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    Build,
+    Run,
+    Develop,
+}
+
+impl Mode {
+    fn role(self) -> Role {
+        match self {
+            Mode::Build | Mode::Raw | Mode::Json => Role::Build,
+            Mode::Develop => Role::Develop,
+            Mode::Run => Role::Run,
+        }
+    }
+}
+
+struct FlakeInfo {
+    fingerprint: Option<String>,
+    nix_config: bool,
 }
 
 #[derive(Clone)]
 enum Resolved {
-    Build { drv: String, outputs: Vec<String> },
+    Build {
+        drv: String,
+        outputs: Vec<String>,
+    },
     Raw(String),
+    Run {
+        program: String,
+        context: Vec<String>,
+    },
     Pass(String),
 }
 
-fn candidates(fragment: &str, system: &str) -> Result<Vec<Vec<String>>, String> {
-    let attr_paths = if fragment.is_empty() {
-        vec![
-            format!("packages.{system}.default"),
-            format!("defaultPackage.{system}"),
-        ]
+const SCHEMAS: &[(&str, &[Role], Option<&str>)] = &[
+    ("apps", &[Role::Run], Some("default")),
+    ("defaultApp", &[Role::Run], Some("")),
+    ("devShells", &[Role::Develop], Some("default")),
+    ("devShell", &[Role::Develop], Some("")),
+    (
+        "packages",
+        &[Role::Build, Role::Run, Role::Develop],
+        Some("default"),
+    ),
+    (
+        "defaultPackage",
+        &[Role::Build, Role::Run, Role::Develop],
+        Some(""),
+    ),
+    (
+        "legacyPackages",
+        &[Role::Build, Role::Run, Role::Develop],
+        None,
+    ),
+];
+
+fn candidates(fragment: &str, system: &str, role: Role) -> Result<Vec<Vec<String>>, String> {
+    if let Some(absolute) = fragment.strip_prefix('.') {
+        return Ok(vec![attr_path(absolute)?]);
+    }
+    let parsed = if fragment.is_empty() {
+        Vec::new()
     } else {
-        vec![fragment.to_owned()]
+        attr_path(fragment)?
     };
-    let strings = match attr_paths.as_slice() {
-        [only] if only.starts_with('.') => vec![only[1..].to_owned()],
-        _ => [
-            format!("packages.{system}."),
-            format!("legacyPackages.{system}."),
-        ]
-        .iter()
-        .map(|prefix| format!("{prefix}{}", attr_paths[0]))
-        .chain(attr_paths.iter().cloned())
-        .collect(),
-    };
-    strings.iter().map(|s| attr_path(s)).collect()
+    let mut paths = Vec::new();
+    for (schema, roles, default) in SCHEMAS {
+        if !roles.contains(&role) {
+            continue;
+        }
+        let base = vec![(*schema).to_owned(), system.to_owned()];
+        if parsed.is_empty() {
+            if let Some(default) = default {
+                let mut path = base;
+                if !default.is_empty() {
+                    path.push((*default).to_owned());
+                }
+                paths.push(path);
+            }
+        } else {
+            let mut path = base;
+            path.extend(parsed.iter().cloned());
+            paths.push(path);
+        }
+    }
+    if !parsed.is_empty() {
+        paths.push(parsed);
+    }
+    Ok(paths)
 }
 
 fn escape(s: &str) -> String {
@@ -648,6 +846,9 @@ fn handle(
         ["resolve", cwd, mode, installable] => {
             let mode = match *mode {
                 "build" => Mode::Build,
+                "json" => Mode::Json,
+                "develop" => Mode::Develop,
+                "run" => Mode::Run,
                 _ => Mode::Raw,
             };
             let started = Instant::now();
@@ -661,6 +862,13 @@ fn handle(
                     format!("ok\tbuild\t{drv}\t{}\n", outputs.join(","))
                 }
                 Ok(Resolved::Raw(value)) => format!("ok\traw\t{}\n", escape(&value)),
+                Ok(Resolved::Run { program, context }) => {
+                    format!(
+                        "ok\trun\t{}\t{}\n",
+                        escape(&program),
+                        escape(&context.join("\n"))
+                    )
+                }
                 Ok(Resolved::Pass(reason)) => format!("ok\tpass\t{}\n", escape(&reason)),
                 Err(e) => format!("ok\tpass\t{}\n", escape(&e)),
             }

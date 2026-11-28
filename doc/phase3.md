@@ -41,6 +41,35 @@ errors.
 | PenixOS toplevel, `nix build --dry-run`, unchanged | 0.12 s | 0.11 s |
 | same, after an edit | 5.17 s | 1.78 s |
 
+The front end also resolves `nix shell` (any number of installables, `-c`),
+`nix develop` (one installable or none, its phase and environment flags, `-c`;
+the real `nix develop` then gets the `.drv`), `nix run` (it builds the
+program's context with the real `nix build`, then executes the program as
+`nix run` does: apps' `program`, or a package's `bin/` named by
+`meta.mainProgram`, `pname` or the parsed name) and `nix eval --json` (as
+`builtins.toJSON`, only for values without path values, which `nix eval
+--json` prints without copying). Candidates follow Determinate's built-in
+flake schemas per role: `nix-build` tries `packages`, `defaultPackage`,
+`legacyPackages`; `nix-run` puts `apps` and `defaultApp` first; `nix-develop`
+puts `devShells` and `devShell` first; the attribute path itself comes last. A
+flake with its own `schemas` output, or whose `flake.nix` mentions `nixConfig`
+(whose settings, such as substituters, apply only when Nix evaluates the flake
+itself), runs the real `nix`.
+
+On this repository (a git working tree), five-run medians:
+
+| | unchanged: plain → penix | after an edit: plain → penix |
+|---|---|---|
+| `nix develop -c true` | 1.64 → 0.49 s | 1.37 → 1.10 s |
+| `nix eval --json` of a NixOS option | 0.59 → 0.01 s | 0.63 → 0.45 s |
+| `nix shell .#pkg -c true` | 0.90 → 0.09 s | 0.99 → 0.56 s |
+| `nix run .#pkg` | 0.51 → 0.08 s | 0.53 → 0.35 s |
+
+Outputs and exit codes match plain `nix` on a fixture covering apps, script
+apps, `apps.default`, `meta.mainProgram`, program arguments with and without
+`--`, dev shells with hooks, several installables, JSON with floats and
+escapes, path values, missing attributes and a `nixConfig` flake.
+
 `darwin-rebuild` runs `nix --extra-experimental-features 'nix-command flakes'
 build --json -- FLAKE#…system`; the front end accepts that experimental-features
 flag when it names only `nix-command` and `flakes`, which the evaluator has on,

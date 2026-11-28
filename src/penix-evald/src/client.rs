@@ -117,8 +117,15 @@ pub fn eval(installable: &str) -> Result<String, String> {
 }
 
 pub enum Resolved {
-    Build { drv: String, outputs: String },
+    Build {
+        drv: String,
+        outputs: String,
+    },
     Raw(String),
+    Run {
+        program: String,
+        context: Vec<String>,
+    },
     Pass(String),
 }
 
@@ -142,6 +149,9 @@ impl Resolved {
         match self {
             Resolved::Build { drv, outputs } => format!("build\t{drv}\t{outputs}"),
             Resolved::Raw(value) => format!("raw\t{}", escape(value)),
+            Resolved::Run { program, context } => {
+                format!("run\t{}\t{}", escape(program), escape(&context.join("\n")))
+            }
             Resolved::Pass(reason) => format!("pass\t{}", escape(reason)),
         }
     }
@@ -154,6 +164,14 @@ impl Resolved {
                 outputs: (*outputs).to_owned(),
             },
             ["raw", value] => Resolved::Raw(unescape(value)),
+            ["run", program, context] => Resolved::Run {
+                program: unescape(program),
+                context: unescape(context)
+                    .lines()
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            },
             ["pass", reason] => Resolved::Pass(unescape(reason)),
             _ => Resolved::Pass(format!("unexpected reply '{line}'")),
         }

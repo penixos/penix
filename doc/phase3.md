@@ -114,6 +114,21 @@ A small standard configuration (OpenSSH, documentation off), `nix eval --raw
 | penix `nix`, `nixpkgs.lib.nixosSystem` | 1.8 s |
 | penix `nix`, `penix.lib.nixosSystem` | 0.8 s |
 
+Overlays share too when they come from flake inputs the evaluator shares.
+`builtins.penixIdentity f` (patch `penix-identity-primop.patch`) names `f`
+when it is `overlays.<name>` of such an input (the input's sharing key, which
+is its locked identity, plus the overlay's name) and returns `null` otherwise.
+Those overlays live inside shared values, so their closures are never freed
+and an address is never reused; overlays written in the configuring flake get
+no name, are not shared, and are not kept alive. With one overlay, a small
+configuration after an edit (identical `.drv` in every case):
+
+| | plain `nix` | penix `nix` |
+|---|---|---|
+| `nixpkgs.lib.nixosSystem` with `nixpkgs.overlays` | 2.86 s | 1.44 s |
+| `penix.lib.nixosSystem`, overlay from an input | 2.72 s | 0.75 s |
+| `penix.lib.nixosSystem`, overlay written inline | 2.81 s | 1.74 s |
+
 Inputs must be locked for any of this: a flake input that cannot be locked (a
 dirty `git+file` input) makes the evaluator decline, and plain `nix` runs.
 

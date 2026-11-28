@@ -20,10 +20,12 @@ let
     }:
     let
       share = builtins.penixShare or (_: value: value);
+      identity = builtins.penixIdentity or (_: null);
+      overlayNames = map identity overlays;
       pkgs = import nixpkgs { inherit system config overlays; };
     in
-    if overlays == [ ] && isData config then
-      share "nixpkgs:${nixpkgs.outPath}:${system}:${builtins.toJSON config}" pkgs
+    if isData config && lib.all (name: name != null) overlayNames then
+      share "nixpkgs:${nixpkgs.outPath}:${system}:${builtins.toJSON config}:${lib.concatStringsSep "," overlayNames}" pkgs
     else
       pkgs;
 

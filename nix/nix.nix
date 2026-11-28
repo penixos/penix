@@ -12,6 +12,7 @@ let
     ./patches/share-unchanged-flake-inputs.patch
     ./patches/locked-flake-fingerprint-c-api.patch
     ./patches/prefetch-substituter-info.patch
+    ./patches/penix-identity-primop.patch
   ];
 
   withoutSentry = old: {

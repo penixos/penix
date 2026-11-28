@@ -132,6 +132,29 @@ configuration after an edit (identical `.drv` in every case):
 Inputs must be locked for any of this: a flake input that cannot be locked (a
 dirty `git+file` input) makes the evaluator decline, and plain `nix` runs.
 
+## Parallel evaluation by default
+
+Determinate's evaluator can evaluate on several threads, but its `eval-cores`
+setting defaults to 1. `parallel-eval-by-default.patch` makes the default 0,
+all cores, so every `nix` command uses them, not only the resident evaluator:
+cold starts, `nix flake check`, `--impure`, `--override-input` and everything
+else the front end hands to the real `nix`. On a nix-darwin configuration with
+home-manager, a full evaluation took 9.9 s on one core and 6.2 s on ten.
+`eval-cores = 1` restores the old behaviour.
+
+## nix-darwin: `penix.lib.darwinSystem`
+
+`penix.lib.darwinSystem { nix-darwin, nixpkgs, system, config, overlays,
+modules, specialArgs }` is to nix-darwin's `darwinSystem` what
+`penix.lib.nixosSystem` is to NixOS: it passes a shared package set as
+`nixpkgs.pkgs`. A module that sets `nixpkgs.config` fails nix-darwin's own
+assertion; move that config into `config` (and clear the module's value with
+`mkForce { }` when it is the same). On a nix-darwin configuration with
+home-manager the system `.drv` is unchanged, and evaluation after an edit
+takes 3.2 s instead of 4.0 s through penix's `nix`. Of what remains, a profile
+puts 44% in home-manager's module evaluation, 26% in nix-darwin's and 7% in
+the option documentation; module evaluation is per-edit work.
+
 ## Tiny builds: the cost is the binary cache, not the daemon
 
 In a PenixOS VM (penix's daemon, 4 cores, store on tmpfs), a derivation with no

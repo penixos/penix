@@ -55,10 +55,42 @@ let
       ++ modules;
     };
 
+  darwinSystem =
+    {
+      nix-darwin,
+      nixpkgs ? self.nixpkgs,
+      system,
+      modules,
+      config ? { },
+      overlays ? [ ],
+      specialArgs ? { },
+    }:
+    nix-darwin.lib.darwinSystem {
+      inherit specialArgs;
+      modules = [
+        {
+          nixpkgs.pkgs = sharedPkgs {
+            inherit
+              nixpkgs
+              system
+              config
+              overlays
+              ;
+          };
+        }
+      ]
+      ++ modules;
+    };
+
   self = {
-    inherit nixpkgs sharedPkgs nixosSystem;
+    inherit
+      nixpkgs
+      sharedPkgs
+      nixosSystem
+      darwinSystem
+      ;
   };
 in
 {
-  inherit sharedPkgs nixosSystem;
+  inherit sharedPkgs nixosSystem darwinSystem;
 }

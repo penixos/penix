@@ -39,7 +39,7 @@ in
 penixos
 // {
   lib = penixos.lib // {
-    inherit (penixLib) sharedPkgs nixosSystem;
+    inherit (penixLib) sharedPkgs nixosSystem darwinSystem;
   };
 
   darwinModules.fast = import ../darwin/fast.nix { penixPackages = self.packages; };

@@ -42,6 +42,8 @@ penixos
     inherit (penixLib) sharedPkgs nixosSystem;
   };
 
+  darwinModules.fast = import ../darwin/fast.nix { penixPackages = self.packages; };
+
   packages = forAllSystems (
     system:
     let
@@ -58,7 +60,12 @@ penixos
         nix-fetchers-c
         nix-util-c
         ;
-      inherit (tools.${system}) penix-evald penix-harness penix-nix;
+      inherit (tools.${system})
+        penix-evald
+        penix-harness
+        penix-nix
+        penix-darwin
+        ;
     }
     // lib.optionalAttrs (lib.hasSuffix "-linux" system) {
       penixos-image = (penixos.lib.penixos.imageSystem system).config.system.build.image;

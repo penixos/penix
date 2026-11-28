@@ -11,6 +11,7 @@ pub fn socket_path() -> PathBuf {
     let name = format!("penix-evald-{uid}.sock");
     [
         std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
+        user_temp_dir(),
         Some(std::env::temp_dir()),
         Some(PathBuf::from("/tmp")),
     ]
@@ -19,6 +20,29 @@ pub fn socket_path() -> PathBuf {
     .map(|dir| dir.join(&name))
     .find(|path| path.as_os_str().len() < MAX_SOCKET_PATH)
     .unwrap_or_else(|| PathBuf::from("/tmp").join(name))
+}
+
+#[cfg(target_os = "macos")]
+fn user_temp_dir() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = vec![0u8; 1024];
+    let n = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    };
+    if n == 0 || n > buf.len() {
+        return None;
+    }
+    buf.truncate(n - 1);
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(&buf)))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn user_temp_dir() -> Option<PathBuf> {
+    None
 }
 
 fn server_executable() -> Result<PathBuf, String> {
@@ -110,16 +134,36 @@ pub fn resolve(mode: &str, installable: &str) -> Resolved {
         Ok(reply) => reply,
         Err(e) => return Resolved::Pass(e),
     };
-    let fields: Vec<&str> = reply.splitn(3, '\t').collect();
-    match fields.as_slice() {
-        ["build", drv, outputs] => Resolved::Build {
-            drv: (*drv).to_owned(),
-            outputs: (*outputs).to_owned(),
-        },
-        ["raw", value] => Resolved::Raw(unescape(value)),
-        ["pass", reason] => Resolved::Pass(unescape(reason)),
-        _ => Resolved::Pass(format!("unexpected reply '{reply}'")),
+    Resolved::decode(&reply)
+}
+
+impl Resolved {
+    pub fn encode(&self) -> String {
+        match self {
+            Resolved::Build { drv, outputs } => format!("build\t{drv}\t{outputs}"),
+            Resolved::Raw(value) => format!("raw\t{}", escape(value)),
+            Resolved::Pass(reason) => format!("pass\t{}", escape(reason)),
+        }
     }
+
+    pub fn decode(line: &str) -> Resolved {
+        let fields: Vec<&str> = line.splitn(3, '\t').collect();
+        match fields.as_slice() {
+            ["build", drv, outputs] => Resolved::Build {
+                drv: (*drv).to_owned(),
+                outputs: (*outputs).to_owned(),
+            },
+            ["raw", value] => Resolved::Raw(unescape(value)),
+            ["pass", reason] => Resolved::Pass(unescape(reason)),
+            _ => Resolved::Pass(format!("unexpected reply '{line}'")),
+        }
+    }
+}
+
+fn escape(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t")
 }
 
 fn unescape(s: &str) -> String {

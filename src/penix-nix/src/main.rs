@@ -108,6 +108,74 @@ fn plan(args: &[String]) -> Option<Plan> {
     }
 }
 
+struct SudoUser {
+    uid: libc::uid_t,
+    gid: libc::gid_t,
+    name: std::ffi::CString,
+    home: std::ffi::OsString,
+}
+
+fn sudo_user() -> Option<SudoUser> {
+    use std::os::unix::ffi::OsStrExt;
+    if unsafe { libc::geteuid() } != 0 {
+        return None;
+    }
+    let uid: libc::uid_t = std::env::var("SUDO_UID").ok()?.parse().ok()?;
+    if uid == 0 {
+        return None;
+    }
+    let entry = unsafe { libc::getpwuid(uid) };
+    if entry.is_null() {
+        return None;
+    }
+    let entry = unsafe { &*entry };
+    Some(SudoUser {
+        uid,
+        gid: entry.pw_gid,
+        name: unsafe { std::ffi::CStr::from_ptr(entry.pw_name) }.to_owned(),
+        home: std::ffi::OsStr::from_bytes(
+            unsafe { std::ffi::CStr::from_ptr(entry.pw_dir) }.to_bytes(),
+        )
+        .to_owned(),
+    })
+}
+
+fn resolve(mode: &str, installable: &str) -> client::Resolved {
+    let Some(user) = sudo_user() else {
+        return client::resolve(mode, installable);
+    };
+    let Ok(exe) = std::env::current_exe() else {
+        return client::Resolved::Pass("no executable path".into());
+    };
+    let mut command = Command::new(exe);
+    command
+        .args(["--penix-resolve", mode, installable])
+        .env("HOME", &user.home)
+        .env("USER", user.name.to_string_lossy().as_ref())
+        .env_remove("TMPDIR")
+        .env_remove("XDG_RUNTIME_DIR")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let (uid, gid, name) = (user.uid, user.gid, user.name.clone());
+    unsafe {
+        command.pre_exec(move || {
+            if libc::initgroups(name.as_ptr(), gid as _) != 0
+                || libc::setgid(gid) != 0
+                || libc::setuid(uid) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    match command.output() {
+        Ok(out) if out.status.success() => {
+            client::Resolved::decode(String::from_utf8_lossy(&out.stdout).trim_end_matches('\n'))
+        }
+        _ => client::Resolved::Pass("resolving as the sudo user failed".into()),
+    }
+}
+
 fn accelerated() -> bool {
     std::env::var_os("PENIX_EVALD").is_none_or(|v| v != "0")
         && std::env::var_os("NIX_CONFIG").is_none_or(|v| v.is_empty())
@@ -146,13 +214,19 @@ fn main() -> ExitCode {
         eprintln!("penix: {REAL_NIX}: {error}");
         return ExitCode::from(127);
     };
+    if let [flag, mode, installable] = args.as_slice()
+        && flag == "--penix-resolve"
+    {
+        println!("{}", client::resolve(mode, installable).encode());
+        return ExitCode::SUCCESS;
+    }
     let Some(plan) = accelerated().then(|| plan(&args)).flatten() else {
         return real_nix(&args);
     };
     match plan {
         Plan::Build { installable } => {
             let target = installable.map_or(".", |ix| args[ix].as_str());
-            match client::resolve("build", target) {
+            match resolve("build", target) {
                 client::Resolved::Build { drv, outputs } => {
                     let mut args = args.clone();
                     let derived = format!("{drv}^{outputs}");
@@ -165,7 +239,7 @@ fn main() -> ExitCode {
                 _ => real_nix(&args),
             }
         }
-        Plan::Raw { installable } => match client::resolve("raw", &args[installable]) {
+        Plan::Raw { installable } => match resolve("raw", &args[installable]) {
             client::Resolved::Raw(value) => {
                 let mut stdout = std::io::stdout().lock();
                 if stdout

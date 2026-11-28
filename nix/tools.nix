@@ -21,6 +21,18 @@ let
 
   penix-harness = pkgs.callPackage ../src/penix-harness/package.nix { };
   penix-evald = pkgs.callPackage ../src/penix-evald/package.nix cLibraries;
+  penix-darwin = pkgs.rustPlatform.buildRustPackage {
+    pname = "penix-darwin";
+    version = "0.1.0";
+    src = import ../src/rust-workspace.nix { inherit lib; };
+    cargoLock.lockFile = ../Cargo.lock;
+    buildAndTestSubdir = "src/penix-darwin";
+    meta = {
+      description = "Helpers that let nix-darwin activation skip work that would change nothing";
+      license = lib.licenses.lgpl21Plus;
+      mainProgram = "penix-plist-equal";
+    };
+  };
   penix-nix = pkgs.callPackage ../src/penix-nix/package.nix {
     inherit (nix) nix-cli;
     inherit penix-evald;
@@ -118,6 +130,7 @@ in
     penix-evald
     penix-nix
     penix
+    penix-darwin
     ;
 
   apps = {
@@ -131,13 +144,19 @@ in
   };
 
   checks = {
-    inherit penix-harness penix-evald penix-nix;
+    inherit
+      penix-harness
+      penix-evald
+      penix-nix
+      penix-darwin
+      ;
     penix-nix-clippy = clippy penix-nix;
+    penix-darwin-clippy = clippy penix-darwin;
     penix-harness-clippy = clippy penix-harness;
     penix-evald-clippy = clippy penix-evald;
     rust-fmt = pkgs.runCommand "penix-rust-fmt" { nativeBuildInputs = [ pkgs.rustfmt ]; } ''
       cd ${import ../src/rust-workspace.nix { inherit lib; }}
-      rustfmt --check --edition 2024 src/penix-harness/src/main.rs src/penix-evald/src/main.rs src/penix-evald/src/bin/penixos-rebuild.rs src/penix-nix/src/main.rs
+      rustfmt --check --edition 2024 src/penix-harness/src/main.rs src/penix-evald/src/main.rs src/penix-evald/src/bin/penixos-rebuild.rs src/penix-nix/src/main.rs src/penix-darwin/src/main.rs
       rustfmt --check --edition 2024 ${../src/penix-units/main.rs}
       touch $out
     '';

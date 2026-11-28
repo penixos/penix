@@ -12,5 +12,7 @@ lib.fileset.toSource {
     ./penix-evald/src
     ./penix-nix/Cargo.toml
     ./penix-nix/src
+    ./penix-darwin/Cargo.toml
+    ./penix-darwin/src
   ];
 }

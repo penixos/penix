@@ -43,20 +43,46 @@ enum Plan {
     Raw { installable: usize },
 }
 
+fn neutral_features(value: &str) -> bool {
+    value
+        .split_whitespace()
+        .all(|feature| feature == "nix-command" || feature == "flakes")
+}
+
 fn plan(args: &[String]) -> Option<Plan> {
-    let (command, rest) = args.split_first()?;
-    let build = match command.as_str() {
+    let mut i = 0;
+    while args.get(i).map(String::as_str) == Some("--extra-experimental-features") {
+        if !neutral_features(args.get(i + 1)?) {
+            return None;
+        }
+        i += 2;
+    }
+    let build = match args.get(i)?.as_str() {
         "build" => true,
         "eval" => false,
         _ => return None,
     };
+    i += 1;
     let mut installable = None;
     let mut raw = false;
-    let mut i = 1;
-    while i <= rest.len() {
+    while i < args.len() {
         let arg = args[i].as_str();
-        let takes_value = COMMON_OPTIONS.contains(&arg) || (build && BUILD_OPTIONS.contains(&arg));
-        if takes_value {
+        if arg == "--" {
+            if i + 2 != args.len() || installable.is_some() {
+                return None;
+            }
+            installable = Some(i + 1);
+            break;
+        }
+        if arg == "--extra-experimental-features" {
+            if !neutral_features(args.get(i + 1)?) {
+                return None;
+            }
+            i += 2;
+            continue;
+        }
+        if COMMON_OPTIONS.contains(&arg) || (build && BUILD_OPTIONS.contains(&arg)) {
+            args.get(i + 1)?;
             i += 2;
             continue;
         }
@@ -67,9 +93,6 @@ fn plan(args: &[String]) -> Option<Plan> {
             return None;
         }
         i += 1;
-    }
-    if i != rest.len() + 1 {
-        return None;
     }
     if let Some(ix) = installable {
         let target = args[ix].as_str();
@@ -183,7 +206,36 @@ mod tests {
             plan(&args("eval --raw nixpkgs#hello.name")),
             Some(Plan::Raw { installable: 2 })
         );
+        let darwin_rebuild: Vec<String> = [
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "build",
+            "--json",
+            "--no-link",
+            "--",
+            "/etc/config#darwinConfigurations.mac.system",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(
+            plan(&darwin_rebuild),
+            Some(Plan::Build {
+                installable: Some(6)
+            })
+        );
+        let other_feature: Vec<String> = [
+            "--extra-experimental-features",
+            "ca-derivations",
+            "build",
+            ".#a",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(plan(&other_feature), None);
         for passed in [
+            "build -- .#a .#b",
+            "build .#a -- .#b",
+            "build --",
             "eval nixpkgs#hello.name",
             "eval --json .#x",
             "build .#a .#b",

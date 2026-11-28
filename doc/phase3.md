@@ -41,6 +41,22 @@ errors.
 | PenixOS toplevel, `nix build --dry-run`, unchanged | 0.12 s | 0.11 s |
 | same, after an edit | 5.17 s | 1.78 s |
 
+`darwin-rebuild` runs `nix --extra-experimental-features 'nix-command flakes'
+build --json -- FLAKE#…system`; the front end accepts that experimental-features
+flag when it names only `nix-command` and `flakes`, which the evaluator has on,
+and a `--` before the one installable. A nix-darwin configuration (darwin-core,
+home-manager), that exact command after an edit that changes the system,
+penix's daemon in every case:
+
+| | after a real edit | unchanged |
+|---|---|---|
+| upstream Nix 2.34.9 | 22.3 s | 0.13 s |
+| penix's Nix, front end not used | 15.1 s | 0.15 s |
+| penix's `nix` | 7.5 s | 0.13 s |
+
+Each edit set a fresh value, so no evaluation cache could answer: Nix's own
+cache is on disk, keyed by content and shared between versions.
+
 ## Any NixOS flake: `penix.lib.nixosSystem`
 
 `nixpkgs.lib.nixosSystem` instantiates nixpkgs inside the module system, from

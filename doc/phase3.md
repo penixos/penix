@@ -172,3 +172,29 @@ also holds paths cache.nixos.org has; clients still ask cache.nixos.org first.
   `safe.directory` for the configuration directory.
 - The evaluator now exits without running C++ static destructors, which could
   assert in Determinate's parallel evaluator.
+
+## nix-darwin on penix
+
+`darwinModules.fast` puts shell functions in front of three commands nix-darwin's
+activation runs on every switch, and runs each only when it would change
+something: `id -u NAME` and `dscl . -create /Users/NAME ATTR VALUE` (answered
+from one `dscl -list` per attribute, loaded in the activating shell and
+reloaded after any change to users), and `launchctl asuser … defaults write`
+(compared, as parsed property lists, against one `defaults export` per
+domain). Settings changed by hand are still reset by the next switch.
+
+Under `sudo`, penix's `nix` resolves flake builds as the invoking user,
+against that user's warm evaluator; the evaluator's socket is in macOS's
+per-user temporary directory, so root and the user agree on it.
+
+On a nix-darwin configuration with home-manager, an empty
+`sudo darwin-rebuild switch`:
+
+| | time |
+|---|---|
+| before | 6.4 s |
+| with `darwinModules.fast` | 3.3 s |
+
+What remains is `sudo` itself (Touch ID, about 2 s on its own), home-manager's
+activation (about 1.3 s, of which `bat cache --build`, run on every switch,
+is 0.4 s), and small steps.

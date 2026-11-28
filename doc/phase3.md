@@ -1,0 +1,158 @@
+# Phase 3: penix's own `nix`, shared package sets, fast tiny builds
+
+Measured on an aarch64-darwin laptop (16 GiB) unless stated otherwise. Every
+timing is a median of five runs.
+
+## `nix` through the resident evaluator
+
+penix's `nix` (`packages.penix`, also `packages.default`) is Nix's own package
+with one change: `bin/nix` is `penix-nix`, a small front end. It handles two
+forms itself:
+
+- `nix build INSTALLABLE` and `nix eval --raw INSTALLABLE`, where the
+  installable is a flake attribute (`ref#attr`, or `.`, or nothing);
+- with only flags that cannot change evaluation: `--no-link`, `-o`,
+  `--print-out-paths`, `--json`, `-L`, `-k`, `-K`, `-j`, `--cores`,
+  `--rebuild`, `--dry-run`, `--fallback`, `--show-trace`, verbosity and
+  `--log-format`.
+
+For those, it asks `penix-evald` to resolve the installable exactly as Nix
+does (attribute path candidates `packages.<system>.`, `legacyPackages.<system>.`
+then the path itself; outputs from `outputSpecified`/`outputName`, then
+`meta.outputsToInstall`, else `out`), then runs the real `nix build DRV^OUTPUTS`
+with the remaining flags. Everything else, and any case the evaluator declines
+(an error, a lock file that needs updating, a changed `nix.conf`, an attribute
+that is not a derivation), runs the real `nix` with the original arguments, so
+errors and edge cases are Nix's own. Other tools (`nix-daemon`, `nix-build`, …)
+are the real binaries.
+
+The evaluator answers repeated questions about an unchanged flake from a cache
+keyed by the locked flake's fingerprint, the key Nix's evaluation cache uses
+(patch `locked-flake-fingerprint-c-api.patch` exposes it). Output is identical
+to plain `nix` for every case tested: default package, `outputsToInstall`
+(several outputs), `outputSpecified`, `legacyPackages` fallback, absolute
+attribute paths, raw strings and derivations, missing attributes and type
+errors.
+
+| | plain `nix` | penix `nix` |
+|---|---|---|
+| small flake, `nix build --dry-run .#hello`, unchanged | 0.08 s | 0.08 s |
+| same, after an edit | 0.59 s | 0.08 s |
+| PenixOS toplevel, `nix build --dry-run`, unchanged | 0.12 s | 0.11 s |
+| same, after an edit | 5.17 s | 1.78 s |
+
+## Any NixOS flake: `penix.lib.nixosSystem`
+
+`nixpkgs.lib.nixosSystem` instantiates nixpkgs inside the module system, from
+arguments that are lazy and, with `nixpkgs.hostPlatform`, contain functions.
+Sharing that instance automatically would mean forcing those arguments early.
+Determinate's evaluator caches a thunk's failure permanently, including
+infinite recursion, so forcing an argument that refers back to the package set
+being built would break evaluations upstream accepts. It is not done.
+
+Instead `penix.lib.nixosSystem { nixpkgs, system, config, overlays, modules,
+specialArgs }` builds the package set itself and passes it as `nixpkgs.pkgs`.
+When `config` is plain data and `overlays` is empty, the set is shared through
+`builtins.penixShare`, keyed by the nixpkgs source, the system and the config.
+Modules that set `nixpkgs.config` fail NixOS's own assertion instead of being
+ignored. The toplevel `.drv` is identical to the same configuration through
+`nixpkgs.lib.nixosSystem`. (`readOnlyPkgs` would change the NixOS manual's
+option list and therefore every derivation above it, so the generic helper does
+not use it; PenixOS, which has no manual, does.)
+
+A small standard configuration (OpenSSH, documentation off), `nix eval --raw
+…toplevel.drvPath` after an edit:
+
+| | time |
+|---|---|
+| plain `nix` | 3.7 s |
+| penix `nix`, `nixpkgs.lib.nixosSystem` | 1.8 s |
+| penix `nix`, `penix.lib.nixosSystem` | 0.8 s |
+
+Inputs must be locked for any of this: a flake input that cannot be locked (a
+dirty `git+file` input) makes the evaluator decline, and plain `nix` runs.
+
+## Tiny builds: the cost is the binary cache, not the daemon
+
+In a PenixOS VM (penix's daemon, 4 cores, store on tmpfs), a derivation with no
+inputs that writes one file:
+
+| | per build |
+|---|---|
+| default | 561 ms |
+| `--option substitute false` | 161 ms |
+| `allowSubstitutes = false` | 80 ms |
+| sandbox off, or fsync off | no change |
+| client start (`nix-store --version`) | 64 ms |
+
+The daemon's own work for such a build is about 15 ms. The rest is asking
+cache.nixos.org (about 300–470 ms per request from the VM) whether an output
+that nobody else can have built is there. A chain of six such derivations takes
+1.6 s with substituters and 0.2 s without: both `queryMissing` and the build
+goals discover a derivation's inputs only after hearing back about the
+derivation itself, so the lookups happen one dependency level at a time.
+
+`prefetch-substituter-info.patch` adds `Store::prefetchSubstitutablePathInfos`,
+called before `queryMissing` and before the worker builds. It walks the
+derivations from the targets down, stopping where outputs are already valid
+locally, and asks every substituter about all missing outputs of derivations
+that allow substitution at once (at most 1024 outputs, 32 requests in
+parallel). The answers, including "not there", land in the caches the existing
+code consults, which then runs unchanged.
+
+The same six-deep chain through the daemon, medians of five builds, three
+rounds alternating daemons:
+
+| | per chain |
+|---|---|
+| Determinate's daemon | 1.48–1.66 s |
+| penix's daemon | 0.59–0.62 s |
+| either, no substituters | 0.20 s |
+
+What remains above the floor is one round trip to the cache instead of six.
+(Measure as a non-root user or with `NIX_REMOTE=daemon`: for root, Nix's default
+store is the local store, opened in-process, and the daemon is not involved.)
+
+## Compatibility: every `.drv` identical
+
+`nix run .#oracle -- --full` with all patches above, against nixpkgs'
+`nixVersions.latest`, on the nixpkgs this repository pins:
+
+| system | packages compared | mismatches | NixOS systems | CPU, upstream → penix | peak memory |
+|---|---|---|---|---|---|
+| aarch64-linux | 77,313 | 0 | 3 | 391 → 308 s | 4.3 → 2.3 GiB |
+| aarch64-darwin | 64,245 | 0 | — | 348 → 264 s | 2.7 → 2.7 GiB |
+| x86_64-linux | 80,082 | 0 | 3 | 440 → 343 s | 3.7 → 2.5 GiB |
+
+No attribute was missing on either side and no evaluation failed.
+
+## systemd units without a process per symlink
+
+NixOS builds `system-units`, `user-units` and `initrd-units` with a shell
+script that starts a process for every symlink: 1.25 s of CPU for 423 units.
+PenixOS replaces `utils.systemdUtils.lib.generateUnits` with `penix-units`, one
+Rust process reading a spec, built as a raw derivation with no shell. The
+`penixos-units-equivalence` check builds all three trees both ways and requires
+`diff -r --no-dereference` to find nothing. The derivations are local-only, so
+no cache is lost.
+
+## Binary cache
+
+`nix run .#cache-push -- DIRECTORY [INSTALLABLE...]` signs paths with the key
+in `~/.config/penix/cache-key.secret` and writes a static binary cache any web
+server can serve (default: `penix`, `penix-evald` and `penix-nix` for the
+current system). The public key is in `nix/cache.nix`; PenixOS trusts it once
+`penixos.cache.url` is set. `nix copy` copies whole closures, so the directory
+also holds paths cache.nixos.org has; clients still ask cache.nixos.org first.
+
+## PenixOS fixes found by running it
+
+- `penixos-rebuild` run as root on `/etc/penixos` failed: libgit2 refuses a
+  repository owned by another user. Evaluation now runs as the directory's
+  owner; only building and activation run as root.
+- `penix-evald` as root opened the local store directly and tried to remount
+  `/nix/store`; it now goes through the daemon.
+- First boot's `git add` hit the same ownership check; it now passes
+  `safe.directory` for the configuration directory.
+- The evaluator now exits without running C++ static destructors, which could
+  assert in Determinate's parallel evaluator.

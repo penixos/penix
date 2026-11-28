@@ -7,6 +7,8 @@ let
   });
 in
 {
+  imports = [ ./units.nix ];
+
   system.activatableSystemBuilderCommands = lib.mkAfter ''
     ln -sfn ${lib.getExe switchToConfiguration} $out/bin/.switch-to-configuration-wrapped
   '';

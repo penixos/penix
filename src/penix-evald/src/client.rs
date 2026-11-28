@@ -22,6 +22,9 @@ pub fn socket_path() -> PathBuf {
 }
 
 fn server_executable() -> Result<PathBuf, String> {
+    if let Some(server) = option_env!("PENIX_EVALD_SERVER") {
+        return Ok(PathBuf::from(server));
+    }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     if exe.file_name().is_some_and(|n| n == "penix-evald") {
         Ok(exe)
@@ -87,4 +90,52 @@ pub fn eval(installable: &str) -> Result<String, String> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let cwd = cwd.to_string_lossy();
     request(&socket_path(), &format!("eval\t{cwd}\t{installable}\n"))
+}
+
+pub enum Resolved {
+    Build { drv: String, outputs: String },
+    Raw(String),
+    Pass(String),
+}
+
+pub fn resolve(mode: &str, installable: &str) -> Resolved {
+    let Ok(cwd) = std::env::current_dir() else {
+        return Resolved::Pass("no working directory".into());
+    };
+    let line = format!(
+        "resolve\t{}\t{mode}\t{installable}\n",
+        cwd.to_string_lossy()
+    );
+    let reply = match request(&socket_path(), &line) {
+        Ok(reply) => reply,
+        Err(e) => return Resolved::Pass(e),
+    };
+    let fields: Vec<&str> = reply.splitn(3, '\t').collect();
+    match fields.as_slice() {
+        ["build", drv, outputs] => Resolved::Build {
+            drv: (*drv).to_owned(),
+            outputs: (*outputs).to_owned(),
+        },
+        ["raw", value] => Resolved::Raw(unescape(value)),
+        ["pass", reason] => Resolved::Pass(unescape(reason)),
+        _ => Resolved::Pass(format!("unexpected reply '{reply}'")),
+    }
+}
+
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
 }

@@ -19,11 +19,16 @@ opaque!(
     nix_flake_reference_parse_flags,
     nix_flake_reference,
     nix_flake_lock_flags,
-    nix_locked_flake
+    nix_locked_flake,
+    StorePath
 );
 
 pub type nix_err = c_int;
 pub const NIX_OK: nix_err = 0;
+pub const NIX_TYPE_BOOL: c_int = 3;
+pub const NIX_TYPE_STRING: c_int = 4;
+pub const NIX_TYPE_ATTRS: c_int = 7;
+pub const NIX_TYPE_LIST: c_int = 8;
 
 pub type nix_get_string_callback =
     unsafe extern "C" fn(start: *const c_char, n: c_uint, user_data: *mut c_void);
@@ -115,6 +120,70 @@ unsafe extern "C" {
         settings: *mut nix_flake_settings,
     ) -> *mut nix_flake_lock_flags;
     pub fn nix_flake_lock_flags_free(flags: *mut nix_flake_lock_flags);
+    pub fn nix_locked_flake_get_fingerprint(
+        context: *mut nix_c_context,
+        fetch_settings: *mut nix_fetchers_settings,
+        state: *mut EvalState,
+        locked: *mut nix_locked_flake,
+        callback: nix_get_string_callback,
+        user_data: *mut c_void,
+    ) -> nix_err;
+    pub fn nix_store_parse_path(
+        context: *mut nix_c_context,
+        store: *mut Store,
+        path: *const c_char,
+    ) -> *mut StorePath;
+    pub fn nix_store_is_valid_path(
+        context: *mut nix_c_context,
+        store: *mut Store,
+        path: *const StorePath,
+    ) -> bool;
+    pub fn nix_store_path_free(path: *mut StorePath);
+    pub fn nix_flake_lock_flags_set_mode_check(
+        context: *mut nix_c_context,
+        flags: *mut nix_flake_lock_flags,
+    ) -> nix_err;
+    pub fn nix_setting_get(
+        context: *mut nix_c_context,
+        key: *const c_char,
+        callback: nix_get_string_callback,
+        user_data: *mut c_void,
+    ) -> nix_err;
+    pub fn nix_has_attr_byname(
+        context: *mut nix_c_context,
+        value: *const nix_value,
+        state: *mut EvalState,
+        name: *const c_char,
+    ) -> bool;
+    pub fn nix_get_type(context: *mut nix_c_context, value: *const nix_value) -> c_int;
+    pub fn nix_get_bool(context: *mut nix_c_context, value: *const nix_value) -> bool;
+    pub fn nix_get_list_size(context: *mut nix_c_context, value: *const nix_value) -> c_uint;
+    pub fn nix_get_list_byidx(
+        context: *mut nix_c_context,
+        value: *const nix_value,
+        state: *mut EvalState,
+        ix: c_uint,
+    ) -> *mut nix_value;
+    pub fn nix_value_force(
+        context: *mut nix_c_context,
+        state: *mut EvalState,
+        value: *mut nix_value,
+    ) -> nix_err;
+    pub fn nix_alloc_value(context: *mut nix_c_context, state: *mut EvalState) -> *mut nix_value;
+    pub fn nix_expr_eval_from_string(
+        context: *mut nix_c_context,
+        state: *mut EvalState,
+        expr: *const c_char,
+        path: *const c_char,
+        value: *mut nix_value,
+    ) -> nix_err;
+    pub fn nix_value_call(
+        context: *mut nix_c_context,
+        state: *mut EvalState,
+        f: *mut nix_value,
+        arg: *mut nix_value,
+        value: *mut nix_value,
+    ) -> nix_err;
     pub fn nix_flake_lock_flags_set_mode_virtual(
         context: *mut nix_c_context,
         flags: *mut nix_flake_lock_flags,

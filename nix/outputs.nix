@@ -17,18 +17,20 @@ let
   pkgsFor = forAllSystems (system: import nixpkgs { inherit system; });
   nixFor = forAllSystems (system: import ./nix.nix { inherit lib nix-src system; });
 
+  penixLib = import ./lib.nix { inherit lib nixpkgs; };
+
   penixos = import ../penixos {
-    inherit lib nixpkgs;
+    inherit lib nixpkgs penixLib;
     penixSource = self;
     penixFor = system: {
-      nix = nixFor.${system}.nix-cli;
+      nix = tools.${system}.penix;
       inherit (tools.${system}) penix-evald;
     };
   };
   tools = forAllSystems (
     system:
     import ./tools.nix {
-      inherit lib nixpkgs;
+      inherit self lib nixpkgs;
       pkgs = pkgsFor.${system};
       nix = nixFor.${system};
     }
@@ -36,13 +38,18 @@ let
 in
 penixos
 // {
+  lib = penixos.lib // {
+    inherit (penixLib) sharedPkgs nixosSystem;
+  };
+
   packages = forAllSystems (
     system:
     let
       nix = nixFor.${system};
     in
     {
-      default = nix.nix-cli;
+      default = tools.${system}.penix;
+      inherit (tools.${system}) penix;
       nix = nix.nix-cli;
       inherit (nix)
         nix-store-c
@@ -51,7 +58,7 @@ penixos
         nix-fetchers-c
         nix-util-c
         ;
-      inherit (tools.${system}) penix-evald penix-harness;
+      inherit (tools.${system}) penix-evald penix-harness penix-nix;
     }
     // lib.optionalAttrs (lib.hasSuffix "-linux" system) {
       penixos-image = (penixos.lib.penixos.imageSystem system).config.system.build.image;
@@ -61,7 +68,11 @@ penixos
 
   apps = forAllSystems (system: tools.${system}.apps);
 
-  checks = forAllSystems (system: tools.${system}.checks);
+  checks = forAllSystems (
+    system:
+    tools.${system}.checks
+    // lib.optionalAttrs (lib.hasSuffix "-linux" system) (penixos.lib.penixos.checks system)
+  );
 
   devShells = forAllSystems (system: {
     default = tools.${system}.devShell;

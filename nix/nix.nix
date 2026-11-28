@@ -10,6 +10,8 @@ let
     ./patches/fingerprint-locked-path-inputs.patch
     ./patches/penix-share-primop.patch
     ./patches/share-unchanged-flake-inputs.patch
+    ./patches/locked-flake-fingerprint-c-api.patch
+    ./patches/prefetch-substituter-info.patch
   ];
 
   withoutSentry = old: {

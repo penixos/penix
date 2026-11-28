@@ -1,0 +1,144 @@
+diff --git a/src/libstore/build/entry-points.cc b/src/libstore/build/entry-points.cc
+index 65ebc4f..04ec286 100644
+--- a/src/libstore/build/entry-points.cc
++++ b/src/libstore/build/entry-points.cc
+@@ -8,6 +8,8 @@ namespace nix {
+ 
+ void Store::buildPaths(const std::vector<DerivedPath> & reqs, BuildMode buildMode, std::shared_ptr<Store> evalStore)
+ {
++    prefetchSubstitutablePathInfos(reqs);
++
+     Worker worker(*this, evalStore ? *evalStore : *this);
+ 
+     Goals goals;
+@@ -47,6 +49,8 @@ void Store::buildPaths(const std::vector<DerivedPath> & reqs, BuildMode buildMod
+ std::vector<KeyedBuildResult> Store::buildPathsWithResults(
+     const std::vector<DerivedPath> & reqs, BuildMode buildMode, std::shared_ptr<Store> evalStore)
+ {
++    prefetchSubstitutablePathInfos(reqs);
++
+     Worker worker(*this, evalStore ? *evalStore : *this);
+ 
+     Goals goals;
+diff --git a/src/libstore/include/nix/store/store-api.hh b/src/libstore/include/nix/store/store-api.hh
+index 60bf213..59ed94a 100644
+--- a/src/libstore/include/nix/store/store-api.hh
++++ b/src/libstore/include/nix/store/store-api.hh
+@@ -1064,6 +1064,18 @@ public:
+      */
+     virtual MissingPaths queryMissing(const std::vector<DerivedPath> & targets);
+ 
++    /**
++     * Ask every substituter, in parallel and up front, about the missing
++     * outputs of the derivations `targets` need to build.
++     *
++     * The answers, including "not there", land in the caches that
++     * `queryMissing` and the build goals consult, so those find each
++     * derivation's status without a round trip per dependency level. Only
++     * derivations whose outputs are missing locally are visited, and nothing
++     * is fetched beyond the first 1024 such outputs. Changes no result.
++     */
++    void prefetchSubstitutablePathInfos(const std::vector<DerivedPath> & targets);
++
+     /**
+      * Sort a set of paths topologically under the references
+      * relation.  If p refers to q, then p precedes q in this list.
+diff --git a/src/libstore/misc.cc b/src/libstore/misc.cc
+index f73265c..4d49e3a 100644
+--- a/src/libstore/misc.cc
++++ b/src/libstore/misc.cc
+@@ -12,6 +12,7 @@
+ #include "nix/store/filetransfer.hh"
+ #include "nix/util/strings.hh"
+ #include "nix/util/json-utils.hh"
++#include "nix/util/thread-pool.hh"
+ 
+ #include <boost/unordered/unordered_flat_set.hpp>
+ 
+@@ -233,11 +234,86 @@ static void collectDerivedPaths(
+             out, make_ref<SingleDerivedPath>(SingleDerivedPath::Built{inputDrv, outputName}), childNode);
+ }
+ 
++void Store::prefetchSubstitutablePathInfos(const std::vector<DerivedPath> & targets)
++{
++    constexpr size_t maxPaths = 1024;
++
++    auto & workerSettings = settings.getWorkerSettings();
++    if (!workerSettings.useSubstitutes)
++        return;
++
++    std::vector<ref<Store>> substituters;
++    for (auto & sub : getDefaultSubstituters())
++        if (sub->storeDir == storeDir)
++            substituters.push_back(sub);
++    if (substituters.empty())
++        return;
++
++    std::vector<StorePath> todo;
++    for (auto & target : targets)
++        if (auto built = std::get_if<DerivedPath::Built>(&target.raw()))
++            if (auto drvPath = std::get_if<DerivedPath::Opaque>(&*built->drvPath))
++                todo.push_back(drvPath->path);
++
++    StorePathSet seen, wanted;
++    try {
++        while (!todo.empty()) {
++            auto drvPath = std::move(todo.back());
++            todo.pop_back();
++            if (!seen.insert(drvPath).second || !isValidPath(drvPath))
++                continue;
++
++            StorePathSet missing;
++            bool unknownOutputs = false;
++            for (auto & [_, outPath] : queryPartialDerivationOutputMap(drvPath)) {
++                if (!outPath)
++                    unknownOutputs = true;
++                else if (!isValidPath(*outPath))
++                    missing.insert(*outPath);
++            }
++            if (missing.empty() && !unknownOutputs)
++                continue;
++
++            auto drv = derivationFromPath(drvPath);
++            auto drvOptions =
++                derivationOptionsFromStructuredAttrs(*this, drv.inputDrvs, drv.env, get(drv.structuredAttrs));
++            if (drvOptions.substitutesAllowed(workerSettings))
++                wanted.insert(missing.begin(), missing.end());
++            if (wanted.size() > maxPaths)
++                return;
++
++            for (auto & [inputDrv, _] : drv.inputDrvs.map)
++                todo.push_back(inputDrv);
++        }
++    } catch (Error & e) {
++        debug("not prefetching substituter information: %s", e.msg());
++        return;
++    }
++
++    if (wanted.empty())
++        return;
++
++    ThreadPool pool(std::min<size_t>(wanted.size() * substituters.size(), 32));
++    for (auto & path : wanted)
++        for (auto & sub : substituters)
++            pool.enqueue([sub, path]() {
++                try {
++                    sub->queryPathInfo(path);
++                } catch (InvalidPath &) {
++                } catch (Error & e) {
++                    debug("prefetching '%s' from '%s': %s", sub->printStorePath(path), sub->config.getHumanReadableURI(), e.msg());
++                }
++            });
++    pool.process();
++}
++
+ MissingPaths Store::queryMissing(const std::vector<DerivedPath> & targets)
+ {
+     Activity act(*logger, lvlDebug, "QueryMissing", {}, "querying info about missing paths");
+     PushActivity pact(act.id);
+ 
++    prefetchSubstitutablePathInfos(targets);
++
+     MissingPaths res;
+ 
+     auto mustBuildDrv = [&](const StorePath & drvPath, const Derivation & drv, std::set<DerivedPath> & edges) {

@@ -101,8 +101,8 @@ in
           mkdir -p ${dir}
           cp -r --no-preserve=mode ${cfg.configTemplate}/. ${dir}/
           git -C ${dir} init -q -b main
-          git -C ${dir} add -A
-          git -C ${dir} -c user.name=PenixOS -c user.email=penixos@localhost commit -q -m "Initial PenixOS configuration"
+          git -C ${dir} -c safe.directory=${dir} add -A
+          git -C ${dir} -c safe.directory=${dir} -c user.name=PenixOS -c user.email=penixos@localhost commit -q -m "Initial PenixOS configuration"
           chown -R ${config.penixos.user}:users ${dir}
         fi
       ''

@@ -1,4 +1,5 @@
 {
+  self,
   lib,
   nixpkgs,
   pkgs,
@@ -20,6 +21,30 @@ let
 
   penix-harness = pkgs.callPackage ../src/penix-harness/package.nix { };
   penix-evald = pkgs.callPackage ../src/penix-evald/package.nix cLibraries;
+  penix-nix = pkgs.callPackage ../src/penix-nix/package.nix {
+    inherit (nix) nix-cli;
+    inherit penix-evald;
+  };
+  penix =
+    pkgs.runCommand "penix-${nix.nix-cli.version}"
+      {
+        inherit (nix.nix-cli) pname version;
+        passthru = nix.nix-cli.passthru or { };
+        meta = (nix.nix-cli.meta or { }) // {
+          mainProgram = "nix";
+        };
+      }
+      ''
+        mkdir -p $out/bin
+        for entry in ${nix.nix-cli}/*; do
+          [ "$(basename "$entry")" = bin ] || ln -s "$entry" $out/
+        done
+        for tool in ${nix.nix-cli}/bin/*; do
+          ln -s "$tool" $out/bin/
+        done
+        rm $out/bin/nix
+        ln -s ${lib.getExe penix-nix} $out/bin/nix
+      '';
 
   harnessCommand =
     command:
@@ -33,6 +58,38 @@ let
         --set-default PENIX_HARNESS_CANDIDATE ${nix.nix-cli}/bin \
         --prefix PATH : ${lib.makeBinPath [ pkgs.git ]}
     '';
+
+  cachePush = pkgs.writeShellApplication {
+    name = "penix-cache-push";
+    runtimeInputs = [ nix.nix-cli ];
+    text = ''
+      if [ $# -lt 1 ]; then
+        echo "usage: penix-cache-push DIRECTORY [INSTALLABLE...]" >&2
+        echo "Signs and writes a static binary cache to DIRECTORY; any web server can serve it." >&2
+        exit 2
+      fi
+      mkdir -p "$1"
+      destination=$(cd "$1" && pwd)
+      shift
+      key=''${PENIX_CACHE_KEY:-$HOME/.config/penix/cache-key.secret}
+      if [ ! -r "$key" ]; then
+        echo "penix-cache-push: no signing key at $key" >&2
+        echo "create one with: nix key generate-secret --key-name penix-cache-1 > $key" >&2
+        exit 1
+      fi
+      if [ $# -eq 0 ]; then
+        set -- ${
+          lib.concatMapStringsSep " " (name: "${self}#packages.${pkgs.stdenv.hostPlatform.system}.${name}") [
+            "penix"
+            "penix-evald"
+            "penix-nix"
+          ]
+        }
+      fi
+      nix copy --to "file://$destination?compression=zstd&parallel-compression=true&secret-key=$key" "$@"
+      echo "penix-cache-push: wrote $destination"
+    '';
+  };
 
   app = command: description: {
     type = "app";
@@ -56,21 +113,46 @@ let
     });
 in
 {
-  inherit penix-harness penix-evald;
+  inherit
+    penix-harness
+    penix-evald
+    penix-nix
+    penix
+    ;
 
   apps = {
     oracle = app "oracle" "Check that penix produces the same .drv files as upstream Nix across nixpkgs and NixOS";
     bench = app "bench" "Time penix against upstream Nix on the benchmark suite";
+    cache-push = {
+      type = "app";
+      program = lib.getExe cachePush;
+      meta.description = "Sign penix's packages and write them as a static binary cache directory";
+    };
   };
 
   checks = {
-    inherit penix-harness penix-evald;
+    inherit penix-harness penix-evald penix-nix;
+    penix-nix-clippy = clippy penix-nix;
     penix-harness-clippy = clippy penix-harness;
     penix-evald-clippy = clippy penix-evald;
     rust-fmt = pkgs.runCommand "penix-rust-fmt" { nativeBuildInputs = [ pkgs.rustfmt ]; } ''
-      rustfmt --check --edition 2024 ${../src/penix-harness/src}/main.rs ${../src/penix-evald/src}/main.rs ${../src/penix-evald/src}/bin/penixos-rebuild.rs
+      cd ${import ../src/rust-workspace.nix { inherit lib; }}
+      rustfmt --check --edition 2024 src/penix-harness/src/main.rs src/penix-evald/src/main.rs src/penix-evald/src/bin/penixos-rebuild.rs src/penix-nix/src/main.rs
+      rustfmt --check --edition 2024 ${../src/penix-units/main.rs}
       touch $out
     '';
+    penix-units-clippy =
+      pkgs.runCommand "penix-units-clippy"
+        {
+          nativeBuildInputs = [
+            pkgs.clippy
+            pkgs.rustc
+          ];
+        }
+        ''
+          clippy-driver --edition 2024 --deny warnings --emit=metadata --out-dir $TMPDIR ${../src/penix-units/main.rs}
+          touch $out
+        '';
     nix-fmt =
       pkgs.runCommand "penix-nix-fmt"
         {

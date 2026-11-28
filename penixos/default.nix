@@ -3,6 +3,7 @@
   nixpkgs,
   penixFor,
   penixSource,
+  penixLib,
 }:
 let
   pkgsFor =
@@ -10,13 +11,10 @@ let
       system,
       unfree ? [ ],
     }:
-    let
+    penixLib.sharedPkgs {
+      inherit nixpkgs system;
       config.allowUnfreePackages = [ "claude-code" ] ++ unfree;
-      share = builtins.penixShare or (_: value: value);
-    in
-    share "nixpkgs:${nixpkgs.outPath}:${system}:${builtins.toJSON config}" (
-      import nixpkgs { inherit system config; }
-    );
+    };
 
   nixosSystem =
     {
@@ -44,12 +42,14 @@ let
     claude = ./modules/claude.nix;
     image = ./modules/image.nix;
     installer = ./modules/installer.nix;
+    cache = ./modules/cache.nix;
     default = {
       imports = [
         slim
         fast
         desktop
         claude
+        cache
       ];
     };
   };
@@ -123,6 +123,42 @@ let
       ];
     };
 
+  checks =
+    system:
+    let
+      pkgs = pkgsFor { inherit system; };
+      unitTrees =
+        compiled:
+        let
+          inherit
+            (nixosSystem {
+              inherit system;
+              modules = [
+                nixosModules.image
+                hostModule
+                { penixos.compiledUnits = compiled; }
+              ];
+            })
+            config
+            ;
+        in
+        [
+          config.environment.etc."systemd/system".source
+          config.environment.etc."systemd/user".source
+          config.boot.initrd.systemd.contents."/etc/systemd/system".source
+        ];
+    in
+    {
+      penixos-units-equivalence = pkgs.runCommand "penixos-units-equivalence" { } ''
+        ${lib.concatStrings (
+          lib.zipListsWith (shell: compiled: ''
+            diff -r --no-dereference ${shell} ${compiled}
+          '') (unitTrees false) (unitTrees true)
+        )}
+        touch $out
+      '';
+    };
+
   example = system: {
     inherit system;
     modules = [
@@ -150,6 +186,7 @@ in
       imageSystem
       installerSystem
       configTemplate
+      checks
       ;
   };
 
@@ -161,6 +198,7 @@ in
     penixos-claude = nixosModules.claude;
     penixos-image = nixosModules.image;
     penixos-installer = nixosModules.installer;
+    penixos-cache = nixosModules.cache;
   };
 
   nixosConfigurations = {

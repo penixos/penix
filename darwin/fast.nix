@@ -6,10 +6,7 @@ in
 {
   system.activationScripts.preActivation.text = lib.mkBefore ''
     declare -A __penix_user_attr=()
-    __penix_users_loaded=
-    __penix_load_users() {
-      [ -n "$__penix_users_loaded" ] && return 0
-      __penix_users_loaded=1
+    __penix_reload_users() {
       __penix_user_attr=()
       local attr name value
       for attr in UniqueID PrimaryGroupID RealName; do
@@ -17,10 +14,9 @@ in
           [ -n "$name" ] && __penix_user_attr["$name $attr"]=$value
         done < <(command dscl . -list /Users "$attr" 2>/dev/null)
       done
+      return 0
     }
-    __penix_forget_users() {
-      __penix_users_loaded=
-    }
+    __penix_reload_users
 
     id() {
       local name=
@@ -30,7 +26,6 @@ in
         name=$3
       fi
       if [ -n "$name" ]; then
-        __penix_load_users
         if [ -n "''${__penix_user_attr["$name UniqueID"]-}" ]; then
           printf '%s\n' "''${__penix_user_attr["$name UniqueID"]}"
           return 0
@@ -41,24 +36,24 @@ in
 
     dscl() {
       if [ "$#" -eq 5 ] && [ "$1" = . ] && [ "$2" = -create ] && [[ $3 == /Users/* ]] && [[ $4 == UniqueID || $4 == PrimaryGroupID || $4 == RealName ]]; then
-        __penix_load_users
         local key="''${3#/Users/} $4"
         if [ "''${__penix_user_attr[$key]+set}" = set ] && [ "''${__penix_user_attr[$key]}" = "$5" ]; then
           return 0
         fi
-        command dscl "$@" || return
-        __penix_user_attr[$key]=$5
-        return 0
       fi
+      local status=0
+      command dscl "$@" || status=$?
       case "''${2-}" in
-        -create | -delete | -append | -merge | -change | -passwd) __penix_forget_users ;;
+        -create | -delete | -append | -merge | -change | -passwd) __penix_reload_users ;;
       esac
-      command dscl "$@"
+      return "$status"
     }
 
     sysadminctl() {
-      __penix_forget_users
-      command sysadminctl "$@"
+      local status=0
+      command sysadminctl "$@" || status=$?
+      __penix_reload_users
+      return "$status"
     }
 
     declare -A __penix_domain_export=()

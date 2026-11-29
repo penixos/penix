@@ -2,6 +2,28 @@
 
 A faster Nix, and PenixOS: a minimal OS that boots straight into Hyprland.
 
+## Try PenixOS
+
+On x86_64 Linux with KVM (Arch/Omarchy: `sudo pacman -S qemu-desktop edk2-ovmf`):
+
+```
+curl -fsSLO https://git.borodutch.com/penixos/penix/raw/branch/main/penixos/vm.sh
+sh vm.sh --fresh
+```
+
+`vm.sh` downloads the latest image (about 900 MB) from cache.penix.dev into
+`~/.cache/penixos` and boots it in a window from a 16 GB virtual USB stick.
+`--fresh` starts from a blank stick, so you see the first boot; without it the
+stick keeps its `/home` and downloaded apps from the last run, and the image is
+downloaded again only when a newer one is published. The welcome notification
+says how many seconds after the kernel started the desktop was ready.
+
+Click into the window and press Ctrl+Alt+G so SUPER shortcuts reach PenixOS
+(press it again to release). SUPER + K lists the keybindings, SUPER + RETURN
+opens a terminal, and SUPER + SHIFT + B starts LibreWolf, which is downloaded
+the first time. If the window stays black, replace `virtio-vga-gl` with
+`virtio-vga` and `gl=on` with `gl=off` at the end of `vm.sh`.
+
 penix builds Determinate's Nix (`nix-src`, a flake input) with its own patches.
 Its `nix` hands flake builds and raw evaluations to a resident evaluator,
 `penix-evald`, which reuses unchanged flake inputs and package sets between

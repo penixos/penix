@@ -1,6 +1,7 @@
 #[allow(dead_code)]
 mod client;
 mod ffi;
+mod store;
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_uint, c_void};
@@ -31,7 +32,7 @@ The evaluator keeps one evaluation state alive, so values shared with
 set) are evaluated once and reused by later evaluations.
 ";
 
-const IDLE_EXIT: Duration = Duration::from_secs(30 * 60);
+const IDLE_EXIT: Duration = Duration::from_secs(5 * 60);
 static LAST_ACTIVITY: AtomicU64 = AtomicU64::new(0);
 
 fn now_secs() -> u64 {
@@ -62,13 +63,8 @@ struct Evaluator {
     answers: HashMap<(String, Mode, String), Resolved>,
     /// Answers that may hold for other revisions of their flake, with what
     /// they were computed from (nix_locked_flake_penix_deps), newest first.
-    reusable: HashMap<(Mode, String), Vec<Reusable>>,
+    kept: store::Store,
 }
-
-/// An answer and what it was computed from.
-type Reusable = (Rc<str>, Resolved);
-
-const REUSABLE_PER_KEY: usize = 4;
 
 fn cstring(s: &str) -> Result<CString, String> {
     CString::new(s).map_err(|_| format!("'{s}' contains a NUL byte"))
@@ -116,7 +112,7 @@ impl Evaluator {
                 fetch_settings: ptr::null_mut(),
                 flake_settings: ptr::null_mut(),
                 answers: HashMap::new(),
-                reusable: HashMap::new(),
+                kept: store::Store::new(&client::settings_fingerprint()),
             };
             ev.check(nix_libutil_init(ctx))?;
             ev.check(nix_libstore_init(ctx))?;
@@ -281,19 +277,30 @@ impl Evaluator {
                 let mut answers: Vec<Option<Resolved>> = vec![None; fragments.len()];
                 let mut fresh = Vec::new();
                 let mut held: HashMap<Rc<str>, bool> = HashMap::new();
+                let stored = matches!(mode, Mode::Build | Mode::Develop);
                 for (i, key) in keys.iter().enumerate() {
-                    if let Some(fp) = &flake.fingerprint
-                        && let Some(answer) = ev.answers.get(&(fp.clone(), mode, key.clone()))
-                        && ev.still_valid(answer)
-                    {
-                        answers[i] = Some(answer.clone());
+                    if let Some(fp) = &flake.fingerprint {
+                        let remembered = ev.answers.get(&(fp.clone(), mode, key.clone())).cloned();
+                        let kept = stored
+                            .then(|| ev.kept.exact(fp, mode.name(), key))
+                            .flatten()
+                            .and_then(|line| decode(&line));
+                        if let Some(answer) = remembered.or(kept)
+                            && ev.still_valid(&answer)
+                        {
+                            answers[i] = Some(answer);
+                            continue;
+                        }
+                    }
+                    if !stored {
                         continue;
                     }
-                    let candidates = ev
-                        .reusable
-                        .get(&(mode, key.clone()))
-                        .cloned()
-                        .unwrap_or_default();
+                    let candidates: Vec<(Rc<str>, Resolved)> = ev
+                        .kept
+                        .reusable(mode.name(), key)
+                        .into_iter()
+                        .filter_map(|(deps, line)| Some((Rc::from(deps), decode(&line)?)))
+                        .collect();
                     for (deps, answer) in candidates {
                         let holds = match held.get(&deps) {
                             Some(&holds) => holds,
@@ -305,8 +312,7 @@ impl Evaluator {
                         };
                         if holds && ev.still_valid(&answer) {
                             if let Some(fp) = &flake.fingerprint {
-                                ev.answers
-                                    .insert((fp.clone(), mode, key.clone()), answer.clone());
+                                ev.kept.put_exact(fp, mode.name(), key, &encode(&answer));
                             }
                             answers[i] = Some(answer);
                             break;
@@ -349,8 +355,7 @@ impl Evaluator {
                     }
                     answers[i] = Some(answer);
                 }
-                let reusable = matches!(mode, Mode::Build | Mode::Develop);
-                let deps: Option<Rc<str>> = if reusable && !fresh.is_empty() {
+                let deps: Option<Rc<str>> = if stored && !fresh.is_empty() {
                     ev.deps(flake.locked).ok().map(Rc::from)
                 } else {
                     None
@@ -363,15 +368,19 @@ impl Evaluator {
                 }
                 for i in fresh {
                     let answer = answers[i].clone().expect("answered");
+                    let is_build = matches!(answer, Resolved::Build { .. });
                     if let Some(fp) = &flake.fingerprint {
-                        ev.answers
-                            .insert((fp.clone(), mode, keys[i].clone()), answer.clone());
+                        if stored && is_build {
+                            ev.kept
+                                .put_exact(fp, mode.name(), &keys[i], &encode(&answer));
+                        } else {
+                            ev.answers
+                                .insert((fp.clone(), mode, keys[i].clone()), answer.clone());
+                        }
                     }
-                    if let (Some(deps), Resolved::Build { .. }) = (&deps, &answer) {
-                        let entries = ev.reusable.entry((mode, keys[i].clone())).or_default();
-                        entries.retain(|(d, _)| d != deps);
-                        entries.insert(0, (deps.clone(), answer));
-                        entries.truncate(REUSABLE_PER_KEY);
+                    if let (Some(deps), true) = (&deps, is_build) {
+                        ev.kept
+                            .put_reusable(mode.name(), &keys[i], deps, &encode(&answer));
                     }
                 }
                 Ok(answers.into_iter().map(|a| a.expect("answered")).collect())
@@ -945,6 +954,16 @@ enum Role {
 }
 
 impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Build => "build",
+            Mode::Raw => "raw",
+            Mode::Json => "json",
+            Mode::Develop => "develop",
+            Mode::Run => "run",
+        }
+    }
+
     fn role(self) -> Role {
         match self {
             Mode::Build | Mode::Raw | Mode::Json => Role::Build,
@@ -1188,6 +1207,17 @@ fn send(stream: &UnixStream, text: String, keep_going: bool) -> Result<bool, Str
     Ok(keep_going)
 }
 
+/// The answer `encode` wrote, if it is one that is kept on disk.
+fn decode(line: &str) -> Option<Resolved> {
+    match client::Resolved::decode(line) {
+        client::Resolved::Build { drv, outputs } => Some(Resolved::Build {
+            drv,
+            outputs: outputs.split(',').map(str::to_owned).collect(),
+        }),
+        _ => None,
+    }
+}
+
 fn encode(answer: &Resolved) -> String {
     match answer {
         Resolved::Build { drv, outputs } => format!("build\t{drv}\t{}", outputs.join(",")),
@@ -1212,6 +1242,53 @@ fn activated_listener() -> Option<UnixListener> {
         std::env::remove_var("LISTEN_FDNAMES");
     }
     Some(unsafe { UnixListener::from_raw_fd(3) })
+}
+
+/// This process's resident memory, in bytes.
+#[cfg(target_os = "linux")]
+fn resident_bytes() -> Option<u64> {
+    let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    Some(pages * u64::try_from(page).ok()?)
+}
+
+#[cfg(target_os = "macos")]
+fn resident_bytes() -> Option<u64> {
+    let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+    let n = unsafe {
+        libc::proc_pidinfo(
+            std::process::id() as libc::c_int,
+            libc::PROC_PIDTASKINFO,
+            0,
+            (&mut info as *mut libc::proc_taskinfo).cast(),
+            size,
+        )
+    };
+    (n == size).then_some(info.pti_resident_size)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn resident_bytes() -> Option<u64> {
+    None
+}
+
+/// How large an evaluator may stay between requests: PENIX_EVALD_MAX_RESIDENT_MIB,
+/// or an eighth of the machine's memory, between 1 and 4 GiB. Above it, the
+/// evaluator exits once it has answered; answers it kept are on disk.
+fn resident_limit() -> u64 {
+    const GIB: u64 = 1 << 30;
+    if let Some(mib) = std::env::var("PENIX_EVALD_MAX_RESIDENT_MIB")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        return mib << 20;
+    }
+    let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let total = u64::try_from(pages).unwrap_or(0) * u64::try_from(page).unwrap_or(0);
+    (total / 8).clamp(GIB, 4 * GIB)
 }
 
 fn serve(socket: &Path) -> Result<(), String> {
@@ -1247,6 +1324,7 @@ fn serve(socket: &Path) -> Result<(), String> {
         .ok()
         .and_then(|s| s.parse().ok())
         .map_or(IDLE_EXIT, Duration::from_secs);
+    let limit = resident_limit();
     LAST_ACTIVITY.store(now_secs(), Ordering::SeqCst);
     let watched = socket.to_owned();
     std::thread::spawn(move || {
@@ -1276,6 +1354,10 @@ fn serve(socket: &Path) -> Result<(), String> {
         };
         LAST_ACTIVITY.store(now_secs(), Ordering::SeqCst);
         if !keep_going {
+            break;
+        }
+        if resident_bytes().is_some_and(|bytes| bytes > limit) {
+            eprintln!("penix-evald: above {} MiB, exiting", limit >> 20);
             break;
         }
     }

@@ -41,13 +41,18 @@ in
     };
     idleExit = mkOption {
       type = types.ints.unsigned;
-      default = 1800;
-      description = "Seconds without requests after which an evaluator exits; systemd starts it again on the next request.";
+      default = 120;
+      description = "Seconds without requests after which an evaluator exits; systemd starts it again on the next request. Answers are kept on disk, so a fresh evaluator still reuses them.";
+    };
+    maxResidentMiB = mkOption {
+      type = types.nullOr types.ints.positive;
+      default = null;
+      description = "Resident size above which an evaluator exits once it has answered, instead of holding the memory. Null: an eighth of the machine's memory, between 1 and 4 GiB.";
     };
     memoryMax = mkOption {
       type = types.str;
-      default = "4G";
-      description = "Memory limit of each evaluator (systemd MemoryMax). An evaluator that reaches it is restarted and the next request evaluates from scratch.";
+      default = "6G";
+      description = "Hard memory limit of each evaluator (systemd MemoryMax), for one evaluation that grows past maxResidentMiB.";
     };
   };
 
@@ -73,13 +78,18 @@ in
         requires = [ "${unit user}.socket" ];
         environment = {
           PENIX_EVALD_IDLE_EXIT = toString cfg.idleExit;
+          PENIX_EVALD_CACHE = "/var/cache/penix-evald-${user}";
           HOME = config.users.users.${user}.home or "/var/empty";
+        }
+        // lib.optionalAttrs (cfg.maxResidentMiB != null) {
+          PENIX_EVALD_MAX_RESIDENT_MIB = toString cfg.maxResidentMiB;
         }
         // instance.environment;
         serviceConfig = {
           User = user;
           ExecStart = "${lib.getExe' package "penix-evald"} serve /run/penix-evald/${user}.sock";
           MemoryMax = cfg.memoryMax;
+          CacheDirectory = "penix-evald-${user}";
           Restart = "on-failure";
         }
         // instance.serviceConfig;

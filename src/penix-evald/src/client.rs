@@ -56,7 +56,7 @@ pub fn neutral_config(config: &str) -> bool {
 }
 
 /// HOME, or the passwd entry's home when it is unset, as Nix finds it.
-fn home_dir() -> Option<PathBuf> {
+pub fn home_dir() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("HOME") {
         return Some(PathBuf::from(home));
     }

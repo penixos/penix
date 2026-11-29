@@ -103,10 +103,10 @@ index 8a268cb..52991b8 100644
      , repair(NoRepair)
      , storeFS(makeMountedSourceAccessor({
 diff --git a/src/libexpr/include/nix/expr/eval.hh b/src/libexpr/include/nix/expr/eval.hh
-index 4950831..07801d9 100644
+index 4950831..98055dd 100644
 --- a/src/libexpr/include/nix/expr/eval.hh
 +++ b/src/libexpr/include/nix/expr/eval.hh
-@@ -407,6 +407,68 @@ public:
+@@ -407,6 +407,80 @@ public:
  
      const ref<PenixIdentities> penixIdentities;
  
@@ -172,14 +172,26 @@ index 4950831..07801d9 100644
 +     */
 +    static std::optional<std::string> penixInputKey(const fetchers::Input & input);
 +
++    /**
++     * Text about to be stored (a derivation's strings, a file from
++     * builtins.toFile) that mentions the store path of a recorded source,
++     * with or without string context (a string whose context was
++     * discarded), depends on the whole tree. `penixMentionTargets` lists
++     * the recorded sources' hash parts (none unless recording), and
++     * `penixNoteMention` marks those that `text` mentions.
++     */
++    using PenixMentionTargets = std::vector<std::pair<std::string, std::shared_ptr<PenixReadLog>>>;
++    PenixMentionTargets penixMentionTargets();
++    static void penixNoteMention(const PenixMentionTargets & targets, std::string_view text);
++
      SymbolTable symbols;
      PosTable positions;
  
 diff --git a/src/libexpr/paths.cc b/src/libexpr/paths.cc
-index 21a9dd4..5fa85da 100644
+index 21a9dd4..a74ad15 100644
 --- a/src/libexpr/paths.cc
 +++ b/src/libexpr/paths.cc
-@@ -2,9 +2,161 @@
+@@ -2,9 +2,182 @@
  #include "nix/expr/eval.hh"
  #include "nix/util/mounted-source-accessor.hh"
  #include "nix/fetchers/fetch-to-store.hh"
@@ -308,6 +320,27 @@ index 21a9dd4..5fa85da 100644
 +    return fetchers::attrsToJSON(attrs).dump();
 +}
 +
++EvalState::PenixMentionTargets EvalState::penixMentionTargets()
++{
++    PenixMentionTargets targets;
++    if (!penixReads->enabled)
++        return targets;
++    std::lock_guard lock(penixReads->mutex);
++    for (auto & [path, log] : penixReads->logs)
++        if (auto storePath = store->maybeParseStorePath(path))
++            targets.emplace_back(std::string(storePath->hashPart()), log);
++    return targets;
++}
++
++void EvalState::penixNoteMention(const PenixMentionTargets & targets, std::string_view text)
++{
++    for (auto & [hashPart, log] : targets)
++        if (text.find(hashPart) != text.npos) {
++            std::lock_guard lock(log->mutex);
++            log->whole = true;
++        }
++}
++
 +std::shared_ptr<EvalState::PenixReadLog> EvalState::penixReadLog(std::string_view storePath)
 +{
 +    std::lock_guard lock(penixReads->mutex);
@@ -341,7 +374,7 @@ index 21a9dd4..5fa85da 100644
  SourcePath EvalState::rootPath(CanonPath path)
  {
      return {rootFS, std::move(path)};
-@@ -25,6 +177,12 @@ SourcePath EvalState::storePath(const StorePath & path)
+@@ -25,6 +198,12 @@ SourcePath EvalState::storePath(const StorePath & path)
  StorePath EvalState::devirtualize(const StorePath & path, StringMap * rewrites)
  {
      if (auto mount = storeFS->getMount(CanonPath(store->printStorePath(path)))) {
@@ -354,7 +387,7 @@ index 21a9dd4..5fa85da 100644
          auto storePath = fetchToStore(
              fetchSettings,
              *store,
-@@ -99,7 +257,20 @@ StorePath EvalState::mountInput(
+@@ -99,7 +278,20 @@ StorePath EvalState::mountInput(
          return _narHash;
      };
  
@@ -376,7 +409,7 @@ index 21a9dd4..5fa85da 100644
  
      if (forceNarHash
          || (requireLockable && (!settings.lazyTrees || !settings.lazyLocks || !input.isLocked(fetchSettings))
-@@ -114,6 +285,12 @@ StorePath EvalState::mountInput(
+@@ -114,6 +306,12 @@ StorePath EvalState::mountInput(
              originalInput.getNarHash()->to_string(HashFormat::SRI, true),
              getNarHash()->to_string(HashFormat::SRI, true));
  
@@ -390,7 +423,7 @@ index 21a9dd4..5fa85da 100644
  }
  
 diff --git a/src/libexpr/primops.cc b/src/libexpr/primops.cc
-index 16059f6..477a732 100644
+index 16059f6..8ba7fa1 100644
 --- a/src/libexpr/primops.cc
 +++ b/src/libexpr/primops.cc
 @@ -1381,6 +1381,46 @@ static RegisterPrimOp primop_penixIdentity({
@@ -440,7 +473,24 @@ index 16059f6..477a732 100644
  static void prim_seq(EvalState & state, const PosIdx pos, Value ** args, Value & v)
  {
      state.forceValue(*args[0], pos);
-@@ -2909,9 +2949,13 @@ static void prim_toFile(EvalState & state, const PosIdx pos, Value ** args, Valu
+@@ -2032,6 +2072,16 @@ static void derivationStrictInternal(
+        writer handles read-only mode (in which case nothing is written,
+        which users commonly rely on to speed up evaluation in contexts
+        where they don't actually want to build anything). */
++    if (auto targets = state.penixMentionTargets(); !targets.empty()) {
++        EvalState::penixNoteMention(targets, drv.builder);
++        for (auto & arg : drv.args)
++            EvalState::penixNoteMention(targets, arg);
++        for (auto & [name, value] : drv.env)
++            EvalState::penixNoteMention(targets, value);
++        if (drv.structuredAttrs)
++            EvalState::penixNoteMention(targets, drv.structuredAttrs->structuredAttrs.dump());
++    }
++
+     auto drvPath = state.store->writeDerivation(*state.asyncPathWriter, drv, state.repair, provenance);
+     auto drvPathS = state.store->printStorePath(drvPath);
+ 
+@@ -2909,9 +2959,13 @@ static void prim_toFile(EvalState & state, const PosIdx pos, Value ** args, Valu
      StringMap rewrites;
  
      for (auto c : context) {
@@ -456,6 +506,14 @@ index 16059f6..477a732 100644
              if (contents.find(p->storePath.to_string()) != contents.npos) {
                  auto devirtualized = state.devirtualize(p->storePath, &rewrites);
                  warn(
+@@ -2932,6 +2986,7 @@ static void prim_toFile(EvalState & state, const PosIdx pos, Value ** args, Valu
+     }
+ 
+     contents = rewriteStrings(contents, rewrites);
++    EvalState::penixNoteMention(state.penixMentionTargets(), contents);
+ 
+     /* Write the file asynchronously. The writer skips paths it has
+        already written during this evaluation and handles read-only
 diff --git a/src/libflake-c/nix_api_flake.cc b/src/libflake-c/nix_api_flake.cc
 index f6a81a2..e275ca9 100644
 --- a/src/libflake-c/nix_api_flake.cc

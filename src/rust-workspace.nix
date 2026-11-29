@@ -4,15 +4,15 @@ lib.fileset.toSource {
   fileset = lib.fileset.unions [
     ../Cargo.toml
     ../Cargo.lock
-    ./penix-harness/Cargo.toml
-    ./penix-harness/src
-    ./penix-harness/nix
-    ./penix-evald/Cargo.toml
-    ./penix-evald/build.rs
-    ./penix-evald/src
-    ./penix-nix/Cargo.toml
-    ./penix-nix/src
-    ./penix-darwin/Cargo.toml
-    ./penix-darwin/src
+    ./pnix-harness/Cargo.toml
+    ./pnix-harness/src
+    ./pnix-harness/nix
+    ./pnix-evald/Cargo.toml
+    ./pnix-evald/build.rs
+    ./pnix-evald/src
+    ./pnix-nix/Cargo.toml
+    ./pnix-nix/src
+    ./pnix-darwin/Cargo.toml
+    ./pnix-darwin/src
   ];
 }

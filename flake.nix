@@ -1,5 +1,5 @@
 {
-  description = "penix: a faster Nix, and PenixOS built on it";
+  description = "pnix: a faster Nix, and PnixOS built on it";
 
   inputs = {
     nixpkgs.url = "https://channels.nixos.org/nixos-unstable/nixexprs.tar.zst";

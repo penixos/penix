@@ -1,4 +1,4 @@
-//! The swarm behind penix.dev.
+//! The swarm behind pnix.dev.
 //!
 //! Particles drift on a curl-noise field, flock through a coarse density grid
 //! and gather into the formation of whichever section is on screen. The grid
@@ -123,18 +123,18 @@ R ..#...|..#...|..#...|..#...|..#...|###...|......|......|......|......
 // The oracle formation shows the same store paths twice.
 const NAMES: [&str; 16] = [
     "glibc", "bash", "gcc", "openssl", "python3", "rustc", "systemd", "hyprland", "linux",
-    "coreutils", "claude-code", "zlib", "curl", "pipewire", "mesa", "nixos-system",
+    "coreutils", "librewolf", "zlib", "curl", "pipewire", "mesa", "nixos-system",
 ];
 const BASE32: &[u8; 32] = b"0123456789abcdfghijklmnpqrsvwxyz";
 
-// What the terminal in the PenixOS formation types.
+// What the terminal in the PnixOS formation types.
 const TERM: [&str; 6] = [
-    "$ claude",
-    "> put a clock in the bar",
-    "editing /etc/penixos/host.nix",
-    "$ sudo penixos-rebuild test",
-    "> looks good, keep it",
-    "$ sudo penixos-rebuild switch",
+    "$ cd /etc/pnixos",
+    "$ vi host.nix",
+    "  put a clock in the bar",
+    "$ sudo pnixos-rebuild test",
+    "  looks good, keep it",
+    "$ sudo pnixos-rebuild switch",
 ];
 
 #[derive(Clone, Copy)]
@@ -588,34 +588,27 @@ fn ring(px: f32, py: f32, cx: f32, cy: f32) -> f32 {
     abs(sqrt(dx * dx + dy * dy) - 0.5)
 }
 
-// "penix" as a monoline geometric wordmark: x-height 1, baseline 0, y up.
+// "pnix" as a monoline geometric wordmark: x-height 1, baseline 0, y up.
 fn word_sdf(x: f32, y: f32, hw: f32) -> f32 {
     let mut d = seg(x, y, 0.0, -0.52, 0.0, 1.0);
     d = d.min(ring(x, y, 0.5, 0.5));
-    let e = x - 1.42;
-    let (dx, dy) = (e - 0.5, y - 0.5);
-    let sine = dy / (sqrt(dx * dx + dy * dy) + 1e-6);
-    if !(dx > 0.0 && sine > -0.8 && sine < -0.06) {
-        d = d.min(ring(e, y, 0.5, 0.5));
-    }
-    d = d.min(seg(e, y, 0.0, 0.5, 1.0, 0.5));
-    let n = x - 2.84;
+    let n = x - 1.42;
     d = d.min(seg(n, y, 0.0, 0.0, 0.0, 1.0));
     if y >= 0.5 {
         d = d.min(ring(n, y, 0.5, 0.5));
     }
     d = d.min(seg(n, y, 1.0, 0.0, 1.0, 0.5));
-    let i = x - 4.26;
+    let i = x - 2.84;
     d = d.min(seg(i, y, 0.0, 0.0, 0.0, 1.0));
     let dot = sqrt(i * i + (y - 1.42) * (y - 1.42)) - hw * 0.3;
-    let xx = x - 4.68;
+    let xx = x - 3.26;
     d = d.min(seg(xx, y, 0.0, 0.0, 0.9, 1.0));
     d = d.min(seg(xx, y, 0.0, 1.0, 0.9, 0.0));
     (d - hw).min(dot - hw)
 }
 
 fn build_word(s: &mut World, hw: f32) {
-    let (bx0, bx1) = (-hw - 0.02, 5.58 + hw + 0.02);
+    let (bx0, bx1) = (-hw - 0.02, 4.16 + hw + 0.02);
     let (by0, by1) = (-0.52 - hw - 0.02, 1.42 + hw * 1.3 + 0.02);
     let (bw, bh) = (bx1 - bx0, by1 - by0);
     let mut n = 0;

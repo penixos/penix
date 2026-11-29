@@ -1,4 +1,4 @@
-// penix.dev: copy buttons, and the swarm behind the page. swarm.wasm moves the
+// pnix.dev: copy buttons, and the swarm behind the page. swarm.wasm moves the
 // particles and shades every character cell; this file feeds it the layout,
 // scroll and pointer, and copies its two RGBA buffers to canvas 2D.
 

@@ -19,8 +19,8 @@ let
       overlays ? [ ],
     }:
     let
-      share = builtins.penixShare or (_: value: value);
-      identity = builtins.penixIdentity or (_: null);
+      share = builtins.pnixShare or (_: value: value);
+      identity = builtins.pnixIdentity or (_: null);
       overlayNames = map identity overlays;
       pkgs = import nixpkgs { inherit system config overlays; };
     in

@@ -1,4 +1,4 @@
-Let a resident evaluator (penix-evald) reuse an answer for a later revision
+Let a resident evaluator (pnix-evald) reuse an answer for a later revision
 of a local source when nothing the answer was computed from changed: while
 recording is on, local git checkouts and path: inputs are mounted through an
 accessor that notes every read; metadata use and uses of a source's whole
@@ -43,12 +43,12 @@ index d78c504..073c759 100644
 +    NIXC_CATCH_ERRS
 +}
 +
-+nix_err nix_eval_state_penix_record_reads(nix_c_context * context, EvalState * state)
++nix_err nix_eval_state_pnix_record_reads(nix_c_context * context, EvalState * state)
 +{
 +    if (context)
 +        context->last_err_code = NIX_OK;
 +    try {
-+        state->state.penixReads->enabled = true;
++        state->state.pnixReads->enabled = true;
 +    }
 +    NIXC_CATCH_ERRS
 +}
@@ -80,12 +80,12 @@ index 3623ee0..98ded57 100644
 +/**
 + * @brief Records what evaluations in this state read from local sources.
 + *
-+ * See nix_locked_flake_penix_deps.
++ * See nix_locked_flake_pnix_deps.
 + *
 + * @param[out] context Optional, stores error information
 + * @param[in] state The state of the evaluation.
 + */
-+nix_err nix_eval_state_penix_record_reads(nix_c_context * context, EvalState * state);
++nix_err nix_eval_state_pnix_record_reads(nix_c_context * context, EvalState * state);
 +
  /**
   * @brief Forces the deep evaluation of a Nix value.
@@ -97,8 +97,8 @@ index 8a268cb..52991b8 100644
 @@ -289,6 +289,7 @@ EvalState::EvalState(
      , settings{settings}
      , sharedValues(make_ref<decltype(sharedValues)::element_type>())
-     , penixIdentities(make_ref<PenixIdentities>())
-+    , penixReads(make_ref<PenixReads>())
+     , pnixIdentities(make_ref<PnixIdentities>())
++    , pnixReads(make_ref<PnixReads>())
      , symbols(StaticEvalSymbols::staticSymbolTable())
      , repair(NoRepair)
      , storeFS(makeMountedSourceAccessor({
@@ -108,7 +108,7 @@ index 4950831..98055dd 100644
 +++ b/src/libexpr/include/nix/expr/eval.hh
 @@ -407,6 +407,80 @@ public:
  
-     const ref<PenixIdentities> penixIdentities;
+     const ref<PnixIdentities> pnixIdentities;
  
 +    /**
 +     * What evaluations read from sources that can change from one evaluation
@@ -117,7 +117,7 @@ index 4950831..98055dd 100644
 +     * through an accessor that notes every read, so the evaluator can tell
 +     * whether an earlier answer still holds for a later revision.
 +     */
-+    struct PenixReadLog
++    struct PnixReadLog
 +    {
 +        std::mutex mutex;
 +        /**
@@ -135,7 +135,7 @@ index 4950831..98055dd 100644
 +         */
 +        bool meta = false;
 +        /**
-+         * Keys (penixInputKey) of the inputs mounted from this source.
++         * Keys (pnixInputKey) of the inputs mounted from this source.
 +         */
 +        std::set<std::string> inputs;
 +        /**
@@ -145,7 +145,7 @@ index 4950831..98055dd 100644
 +        std::string name;
 +    };
 +
-+    struct PenixReads
++    struct PnixReads
 +    {
 +        bool enabled = false;
 +        std::mutex mutex;
@@ -153,36 +153,36 @@ index 4950831..98055dd 100644
 +         * By the store path the source is mounted at; a source mounted again
 +         * at the same path keeps its log.
 +         */
-+        std::map<std::string, std::shared_ptr<PenixReadLog>> logs;
++        std::map<std::string, std::shared_ptr<PnixReadLog>> logs;
 +    };
 +
-+    const ref<PenixReads> penixReads;
++    const ref<PnixReads> pnixReads;
 +
-+    std::shared_ptr<PenixReadLog> penixReadLog(std::string_view storePath);
++    std::shared_ptr<PnixReadLog> pnixReadLog(std::string_view storePath);
 +
 +    /**
-+     * Whether the read `key` (as recorded in a PenixReadLog) still returns
++     * Whether the read `key` (as recorded in a PnixReadLog) still returns
 +     * `digest` from `accessor`.
 +     */
-+    static bool penixReadHolds(SourceAccessor & accessor, const std::string & key, const std::string & digest);
++    static bool pnixReadHolds(SourceAccessor & accessor, const std::string & key, const std::string & digest);
 +
 +    /**
 +     * The key by which a recorded source is matched to a lock file node, or
 +     * nothing for an input that is not recorded.
 +     */
-+    static std::optional<std::string> penixInputKey(const fetchers::Input & input);
++    static std::optional<std::string> pnixInputKey(const fetchers::Input & input);
 +
 +    /**
 +     * Text about to be stored (a derivation's strings, a file from
 +     * builtins.toFile) that mentions the store path of a recorded source,
 +     * with or without string context (a string whose context was
-+     * discarded), depends on the whole tree. `penixMentionTargets` lists
++     * discarded), depends on the whole tree. `pnixMentionTargets` lists
 +     * the recorded sources' hash parts (none unless recording), and
-+     * `penixNoteMention` marks those that `text` mentions.
++     * `pnixNoteMention` marks those that `text` mentions.
 +     */
-+    using PenixMentionTargets = std::vector<std::pair<std::string, std::shared_ptr<PenixReadLog>>>;
-+    PenixMentionTargets penixMentionTargets();
-+    static void penixNoteMention(const PenixMentionTargets & targets, std::string_view text);
++    using PnixMentionTargets = std::vector<std::pair<std::string, std::shared_ptr<PnixReadLog>>>;
++    PnixMentionTargets pnixMentionTargets();
++    static void pnixNoteMention(const PnixMentionTargets & targets, std::string_view text);
 +
      SymbolTable symbols;
      PosTable positions;
@@ -207,21 +207,21 @@ index 21a9dd4..a74ad15 100644
  
 +namespace {
 +
-+std::string penixFileDigest(SourceAccessor & accessor, const CanonPath & path)
++std::string pnixFileDigest(SourceAccessor & accessor, const CanonPath & path)
 +{
 +    HashSink hashSink(HashAlgorithm::SHA256);
 +    accessor.readFile(path, hashSink);
 +    return hashSink.finish().hash.to_string(HashFormat::Base16, false);
 +}
 +
-+std::string penixStatDigest(const std::optional<SourceAccessor::Stat> & st)
++std::string pnixStatDigest(const std::optional<SourceAccessor::Stat> & st)
 +{
 +    if (!st)
 +        return "none";
 +    return std::to_string(st->type) + (st->isExecutable ? "x" : "-");
 +}
 +
-+std::string penixDirDigest(const SourceAccessor::DirEntries & entries)
++std::string pnixDirDigest(const SourceAccessor::DirEntries & entries)
 +{
 +    HashSink hashSink(HashAlgorithm::SHA256);
 +    for (auto & [name, type] : entries) {
@@ -233,15 +233,15 @@ index 21a9dd4..a74ad15 100644
 +}
 +
 +/**
-+ * Forwards to the source it wraps and notes every read in a PenixReadLog.
++ * Forwards to the source it wraps and notes every read in a PnixReadLog.
 + * It never offers a fingerprint or a physical path, so nothing copies or
 + * reads the source past it.
 + */
-+struct PenixRecordingAccessor : ForwardingSourceAccessor
++struct PnixRecordingAccessor : ForwardingSourceAccessor
 +{
-+    std::shared_ptr<EvalState::PenixReadLog> log;
++    std::shared_ptr<EvalState::PnixReadLog> log;
 +
-+    PenixRecordingAccessor(ref<SourceAccessor> next, std::shared_ptr<EvalState::PenixReadLog> log)
++    PnixRecordingAccessor(ref<SourceAccessor> next, std::shared_ptr<EvalState::PnixReadLog> log)
 +        : ForwardingSourceAccessor(next)
 +        , log(std::move(log))
 +    {
@@ -264,14 +264,14 @@ index 21a9dd4..a74ad15 100644
 +    std::optional<Stat> maybeLstat(const CanonPath & path) override
 +    {
 +        auto st = next->maybeLstat(path);
-+        note("S:" + path.abs(), penixStatDigest(st));
++        note("S:" + path.abs(), pnixStatDigest(st));
 +        return st;
 +    }
 +
 +    DirEntries readDirectory(const CanonPath & path) override
 +    {
 +        auto entries = next->readDirectory(path);
-+        note("D:" + path.abs(), penixDirDigest(entries));
++        note("D:" + path.abs(), pnixDirDigest(entries));
 +        return entries;
 +    }
 +
@@ -300,7 +300,7 @@ index 21a9dd4..a74ad15 100644
 +
 +} // namespace
 +
-+std::optional<std::string> EvalState::penixInputKey(const fetchers::Input & input)
++std::optional<std::string> EvalState::pnixInputKey(const fetchers::Input & input)
 +{
 +    auto type = input.getType();
 +    auto attrs = input.toAttrs();
@@ -320,19 +320,19 @@ index 21a9dd4..a74ad15 100644
 +    return fetchers::attrsToJSON(attrs).dump();
 +}
 +
-+EvalState::PenixMentionTargets EvalState::penixMentionTargets()
++EvalState::PnixMentionTargets EvalState::pnixMentionTargets()
 +{
-+    PenixMentionTargets targets;
-+    if (!penixReads->enabled)
++    PnixMentionTargets targets;
++    if (!pnixReads->enabled)
 +        return targets;
-+    std::lock_guard lock(penixReads->mutex);
-+    for (auto & [path, log] : penixReads->logs)
++    std::lock_guard lock(pnixReads->mutex);
++    for (auto & [path, log] : pnixReads->logs)
 +        if (auto storePath = store->maybeParseStorePath(path))
 +            targets.emplace_back(std::string(storePath->hashPart()), log);
 +    return targets;
 +}
 +
-+void EvalState::penixNoteMention(const PenixMentionTargets & targets, std::string_view text)
++void EvalState::pnixNoteMention(const PnixMentionTargets & targets, std::string_view text)
 +{
 +    for (auto & [hashPart, log] : targets)
 +        if (text.find(hashPart) != text.npos) {
@@ -341,14 +341,14 @@ index 21a9dd4..a74ad15 100644
 +        }
 +}
 +
-+std::shared_ptr<EvalState::PenixReadLog> EvalState::penixReadLog(std::string_view storePath)
++std::shared_ptr<EvalState::PnixReadLog> EvalState::pnixReadLog(std::string_view storePath)
 +{
-+    std::lock_guard lock(penixReads->mutex);
-+    auto i = penixReads->logs.find(std::string(storePath));
-+    return i == penixReads->logs.end() ? nullptr : i->second;
++    std::lock_guard lock(pnixReads->mutex);
++    auto i = pnixReads->logs.find(std::string(storePath));
++    return i == pnixReads->logs.end() ? nullptr : i->second;
 +}
 +
-+bool EvalState::penixReadHolds(SourceAccessor & accessor, const std::string & key, const std::string & digest)
++bool EvalState::pnixReadHolds(SourceAccessor & accessor, const std::string & key, const std::string & digest)
 +{
 +    if (key.size() < 3 || key[1] != ':')
 +        return false;
@@ -356,11 +356,11 @@ index 21a9dd4..a74ad15 100644
 +    try {
 +        switch (key[0]) {
 +        case 'F':
-+            return penixFileDigest(accessor, path) == digest;
++            return pnixFileDigest(accessor, path) == digest;
 +        case 'S':
-+            return penixStatDigest(accessor.maybeLstat(path)) == digest;
++            return pnixStatDigest(accessor.maybeLstat(path)) == digest;
 +        case 'D':
-+            return penixDirDigest(accessor.readDirectory(path)) == digest;
++            return pnixDirDigest(accessor.readDirectory(path)) == digest;
 +        case 'L':
 +            return accessor.readLink(path) == digest;
 +        default:
@@ -378,7 +378,7 @@ index 21a9dd4..a74ad15 100644
  StorePath EvalState::devirtualize(const StorePath & path, StringMap * rewrites)
  {
      if (auto mount = storeFS->getMount(CanonPath(store->printStorePath(path)))) {
-+        if (auto log = penixReadLog(store->printStorePath(path))) {
++        if (auto log = pnixReadLog(store->printStorePath(path))) {
 +            std::lock_guard lock(log->mutex);
 +            log->whole = true;
 +            if (log->source)
@@ -392,18 +392,18 @@ index 21a9dd4..a74ad15 100644
      };
  
 -    storeFS->mount(CanonPath(store->printStorePath(storePath)), accessor);
-+    std::shared_ptr<PenixReadLog> penixLog;
-+    if (penixReads->enabled && penixInputKey(input)) {
-+        std::lock_guard lock(penixReads->mutex);
-+        auto & log = penixReads->logs[store->printStorePath(storePath)];
++    std::shared_ptr<PnixReadLog> pnixLog;
++    if (pnixReads->enabled && pnixInputKey(input)) {
++        std::lock_guard lock(pnixReads->mutex);
++        auto & log = pnixReads->logs[store->printStorePath(storePath)];
 +        if (!log) {
-+            log = std::make_shared<PenixReadLog>();
++            log = std::make_shared<PnixReadLog>();
 +            log->source = accessor.get_ptr();
 +            log->name = input.getName();
 +        }
-+        penixLog = log;
++        pnixLog = log;
 +        storeFS->mount(
-+            CanonPath(store->printStorePath(storePath)), make_ref<PenixRecordingAccessor>(accessor, penixLog));
++            CanonPath(store->printStorePath(storePath)), make_ref<PnixRecordingAccessor>(accessor, pnixLog));
 +    } else
 +        storeFS->mount(CanonPath(store->printStorePath(storePath)), accessor);
  
@@ -413,10 +413,10 @@ index 21a9dd4..a74ad15 100644
              originalInput.getNarHash()->to_string(HashFormat::SRI, true),
              getNarHash()->to_string(HashFormat::SRI, true));
  
-+    if (penixLog)
-+        if (auto key = penixInputKey(input)) {
-+            std::lock_guard lock(penixLog->mutex);
-+            penixLog->inputs.insert(*key);
++    if (pnixLog)
++        if (auto key = pnixInputKey(input)) {
++            std::lock_guard lock(pnixLog->mutex);
++            pnixLog->inputs.insert(*key);
 +        }
 +
      return storePath;
@@ -426,16 +426,16 @@ diff --git a/src/libexpr/primops.cc b/src/libexpr/primops.cc
 index 16059f6..8ba7fa1 100644
 --- a/src/libexpr/primops.cc
 +++ b/src/libexpr/primops.cc
-@@ -1381,6 +1381,46 @@ static RegisterPrimOp primop_penixIdentity({
-     .impl = prim_penixIdentity,
+@@ -1381,6 +1381,46 @@ static RegisterPrimOp primop_pnixIdentity({
+     .impl = prim_pnixIdentity,
  });
  
-+static void prim_penixMeta(EvalState & state, const PosIdx pos, Value ** args, Value & v)
++static void prim_pnixMeta(EvalState & state, const PosIdx pos, Value ** args, Value & v)
 +{
-+    if (state.penixReads->enabled) {
++    if (state.pnixReads->enabled) {
 +        NixStringContext context;
-+        auto source = state.forceString(*args[0], context, pos, "while evaluating the first argument passed to builtins.penixMeta");
-+        if (auto log = state.penixReadLog(source)) {
++        auto source = state.forceString(*args[0], context, pos, "while evaluating the first argument passed to builtins.pnixMeta");
++        if (auto log = state.pnixReadLog(source)) {
 +            std::lock_guard lock(log->mutex);
 +            log->meta = true;
 +        }
@@ -444,30 +444,30 @@ index 16059f6..8ba7fa1 100644
 +    v = *args[1];
 +}
 +
-+static RegisterPrimOp primop_penixMeta({
-+    .name = "__penixMeta",
++static RegisterPrimOp primop_pnixMeta({
++    .name = "__pnixMeta",
 +    .args = {"source", "value"},
 +    .doc = R"(
 +      Return *value*, noting that metadata of the source mounted at *source*
 +      was used. A resident evaluator then reuses an answer for a later
 +      revision of that source only when the metadata is unchanged.
 +    )",
-+    .impl = prim_penixMeta,
++    .impl = prim_pnixMeta,
 +});
 +
-+static void prim_penixRecordingReads(EvalState & state, const PosIdx pos, Value ** args, Value & v)
++static void prim_pnixRecordingReads(EvalState & state, const PosIdx pos, Value ** args, Value & v)
 +{
-+    v.mkBool(state.penixReads->enabled);
++    v.mkBool(state.pnixReads->enabled);
 +}
 +
-+static RegisterPrimOp primop_penixRecordingReads({
-+    .name = "__penixRecordingReads",
++static RegisterPrimOp primop_pnixRecordingReads({
++    .name = "__pnixRecordingReads",
 +    .args = {"_"},
 +    .doc = R"(
 +      Whether this evaluator records what evaluations read from local
-+      sources (see `builtins.penixMeta`).
++      sources (see `builtins.pnixMeta`).
 +    )",
-+    .impl = prim_penixRecordingReads,
++    .impl = prim_pnixRecordingReads,
 +});
 +
  static void prim_seq(EvalState & state, const PosIdx pos, Value ** args, Value & v)
@@ -477,14 +477,14 @@ index 16059f6..8ba7fa1 100644
         writer handles read-only mode (in which case nothing is written,
         which users commonly rely on to speed up evaluation in contexts
         where they don't actually want to build anything). */
-+    if (auto targets = state.penixMentionTargets(); !targets.empty()) {
-+        EvalState::penixNoteMention(targets, drv.builder);
++    if (auto targets = state.pnixMentionTargets(); !targets.empty()) {
++        EvalState::pnixNoteMention(targets, drv.builder);
 +        for (auto & arg : drv.args)
-+            EvalState::penixNoteMention(targets, arg);
++            EvalState::pnixNoteMention(targets, arg);
 +        for (auto & [name, value] : drv.env)
-+            EvalState::penixNoteMention(targets, value);
++            EvalState::pnixNoteMention(targets, value);
 +        if (drv.structuredAttrs)
-+            EvalState::penixNoteMention(targets, drv.structuredAttrs->structuredAttrs.dump());
++            EvalState::pnixNoteMention(targets, drv.structuredAttrs->structuredAttrs.dump());
 +    }
 +
      auto drvPath = state.store->writeDerivation(*state.asyncPathWriter, drv, state.repair, provenance);
@@ -496,7 +496,7 @@ index 16059f6..8ba7fa1 100644
      for (auto c : context) {
 -        if (auto p = std::get_if<NixStringContextElem::Opaque>(&c.raw))
 +        if (auto p = std::get_if<NixStringContextElem::Opaque>(&c.raw)) {
-+            if (auto log = state.penixReadLog(state.store->printStorePath(p->path))) {
++            if (auto log = state.pnixReadLog(state.store->printStorePath(p->path))) {
 +                std::lock_guard lock(log->mutex);
 +                log->whole = true;
 +            }
@@ -510,7 +510,7 @@ index 16059f6..8ba7fa1 100644
      }
  
      contents = rewriteStrings(contents, rewrites);
-+    EvalState::penixNoteMention(state.penixMentionTargets(), contents);
++    EvalState::pnixNoteMention(state.pnixMentionTargets(), contents);
  
      /* Write the file asynchronously. The writer skips paths it has
         already written during this evaluation and handles read-only
@@ -533,7 +533,7 @@ index f6a81a2..e275ca9 100644
 +
 +namespace {
 +
-+struct PenixNode
++struct PnixNode
 +{
 +    std::optional<nix::fetchers::Input> input;
 +    nlohmann::json attrs;
@@ -545,14 +545,14 @@ index f6a81a2..e275ca9 100644
 + * The lock file of a locked flake without the nodes' locked and original
 + * references (its shape), and each node's input.
 + */
-+std::pair<nlohmann::json, std::map<std::string, PenixNode>>
-+penixGraph(const nix::fetchers::Settings & settings, const nix::flake::LockedFlake & lockedFlake)
++std::pair<nlohmann::json, std::map<std::string, PnixNode>>
++pnixGraph(const nix::fetchers::Settings & settings, const nix::flake::LockedFlake & lockedFlake)
 +{
 +    auto json = lockedFlake.lockFile.toJSON().first;
-+    std::map<std::string, PenixNode> nodes;
++    std::map<std::string, PnixNode> nodes;
 +    auto root = json.at("root").get<std::string>();
 +    for (auto & [key, node] : json.at("nodes").items()) {
-+        PenixNode n;
++        PnixNode n;
 +        bool buildTime = node.value("buildTime", false);
 +        if (key == root) {
 +            n.input = lockedFlake.flake.lockedRef.input;
@@ -566,7 +566,7 @@ index f6a81a2..e275ca9 100644
 +        }
 +        if (n.input) {
 +            n.locked = n.input->isLocked(settings);
-+            n.local = !buildTime && nix::EvalState::penixInputKey(*n.input).has_value();
++            n.local = !buildTime && nix::EvalState::pnixInputKey(*n.input).has_value();
 +        }
 +        node.erase("locked");
 +        node.erase("original");
@@ -575,7 +575,7 @@ index f6a81a2..e275ca9 100644
 +    return {std::move(json), std::move(nodes)};
 +}
 +
-+std::string penixWholeDigest(nix::EvalState & state, const nix::fetchers::Settings & settings, nix::ref<nix::SourceAccessor> accessor, std::string_view name)
++std::string pnixWholeDigest(nix::EvalState & state, const nix::fetchers::Settings & settings, nix::ref<nix::SourceAccessor> accessor, std::string_view name)
 +{
 +    return state.store->printStorePath(
 +        nix::fetchToStore(settings, *state.store, nix::SourcePath{accessor}, nix::FetchMode::DryRun, name));
@@ -589,7 +589,7 @@ index f6a81a2..e275ca9 100644
      NIXC_CATCH_ERRS
  }
  
-+nix_err nix_locked_flake_penix_deps(
++nix_err nix_locked_flake_pnix_deps(
 +    nix_c_context * context,
 +    nix_fetchers_settings * fetchSettings,
 +    EvalState * evalState,
@@ -601,11 +601,11 @@ index f6a81a2..e275ca9 100644
 +    try {
 +        auto & state = evalState->state;
 +        auto & settings = *fetchSettings->settings;
-+        auto [structure, nodes] = penixGraph(settings, *lockedFlake->lockedFlake);
-+        std::vector<std::shared_ptr<nix::EvalState::PenixReadLog>> logs;
++        auto [structure, nodes] = pnixGraph(settings, *lockedFlake->lockedFlake);
++        std::vector<std::shared_ptr<nix::EvalState::PnixReadLog>> logs;
 +        {
-+            std::lock_guard lock(state.penixReads->mutex);
-+            for (auto & [_, log] : state.penixReads->logs)
++            std::lock_guard lock(state.pnixReads->mutex);
++            for (auto & [_, log] : state.pnixReads->logs)
 +                logs.push_back(log);
 +        }
 +        auto out = nlohmann::json::object();
@@ -615,7 +615,7 @@ index f6a81a2..e275ca9 100644
 +            std::shared_ptr<nix::SourceAccessor> source;
 +            std::string name;
 +            if (node.local)
-+                if (auto inputKey = nix::EvalState::penixInputKey(*node.input))
++                if (auto inputKey = nix::EvalState::pnixInputKey(*node.input))
 +                    for (auto & log : logs) {
 +                        std::lock_guard lock(log->mutex);
 +                        if (!log->inputs.contains(*inputKey))
@@ -637,7 +637,7 @@ index f6a81a2..e275ca9 100644
 +                {"reads", std::move(reads)},
 +            };
 +            if (whole)
-+                entry["whole"] = source ? penixWholeDigest(state, settings, nix::ref(source), name) : "";
++                entry["whole"] = source ? pnixWholeDigest(state, settings, nix::ref(source), name) : "";
 +            out[key] = std::move(entry);
 +        }
 +        return call_nix_get_string_callback(
@@ -646,7 +646,7 @@ index f6a81a2..e275ca9 100644
 +    NIXC_CATCH_ERRS
 +}
 +
-+nix_err nix_locked_flake_penix_deps_hold(
++nix_err nix_locked_flake_pnix_deps_hold(
 +    nix_c_context * context,
 +    nix_fetchers_settings * fetchSettings,
 +    EvalState * evalState,
@@ -660,7 +660,7 @@ index f6a81a2..e275ca9 100644
 +        auto & state = evalState->state;
 +        auto & settings = *fetchSettings->settings;
 +        auto old = nlohmann::json::parse(deps);
-+        auto [structure, nodes] = penixGraph(settings, *lockedFlake->lockedFlake);
++        auto [structure, nodes] = pnixGraph(settings, *lockedFlake->lockedFlake);
 +        if (structure != old.at("structure"))
 +            return NIX_OK;
 +        auto rootKey = structure.at("root").get<std::string>();
@@ -692,11 +692,11 @@ index f6a81a2..e275ca9 100644
 +            if (o.contains("whole")) {
 +                auto digest = o.at("whole").get<std::string>();
 +                if (digest.empty()
-+                    || penixWholeDigest(state, settings, nix::ref(accessor), n->second.input->getName()) != digest)
++                    || pnixWholeDigest(state, settings, nix::ref(accessor), n->second.input->getName()) != digest)
 +                    return NIX_OK;
 +            }
 +            for (auto & [k, d] : reads.items())
-+                if (!nix::EvalState::penixReadHolds(*accessor, k, d.get<std::string>()))
++                if (!nix::EvalState::pnixReadHolds(*accessor, k, d.get<std::string>()))
 +                    return NIX_OK;
 +        }
 +        *holds = true;
@@ -722,7 +722,7 @@ index cb990ca..28d188b 100644
 + * Produces a JSON document: the shape of the lock file, and for every node
 + * its locked attributes and, for local sources (git checkouts and `path:`
 + * inputs), what evaluations in this state read from it. Reads are only
-+ * recorded after nix_eval_state_penix_record_reads.
++ * recorded after nix_eval_state_pnix_record_reads.
 + *
 + * @param[out] context Optional, stores error information
 + * @param[in] fetchSettings the fetcher settings the flake was locked with
@@ -731,7 +731,7 @@ index cb990ca..28d188b 100644
 + * @param[in] callback called with the JSON document
 + * @param[in] user_data passed to the callback
 + */
-+nix_err nix_locked_flake_penix_deps(
++nix_err nix_locked_flake_pnix_deps(
 +    nix_c_context * context,
 +    nix_fetchers_settings * fetchSettings,
 +    EvalState * evalState,
@@ -741,16 +741,16 @@ index cb990ca..28d188b 100644
 +
 +/**
 + * @brief Whether everything an earlier result was computed from (as
-+ * described by nix_locked_flake_penix_deps) is the same in this locked flake.
++ * described by nix_locked_flake_pnix_deps) is the same in this locked flake.
 + *
 + * @param[out] context Optional, stores error information
 + * @param[in] fetchSettings the fetcher settings the flake was locked with
 + * @param[in] evalState the evaluation state
 + * @param[in] lockedFlake the flake
-+ * @param[in] deps the JSON document nix_locked_flake_penix_deps produced
++ * @param[in] deps the JSON document nix_locked_flake_pnix_deps produced
 + * @param[out] holds set to true when the earlier result still holds
 + */
-+nix_err nix_locked_flake_penix_deps_hold(
++nix_err nix_locked_flake_pnix_deps_hold(
 +    nix_c_context * context,
 +    nix_fetchers_settings * fetchSettings,
 +    EvalState * evalState,
@@ -767,18 +767,18 @@ index 545b1b6..4bf30fc 100644
 +++ b/src/libflake/call-flake.nix
 @@ -39,6 +39,20 @@ let
    # Plain Nix does not have it, and nothing is shared.
-   share = builtins.penixShare or (_: value: value);
+   share = builtins.pnixShare or (_: value: value);
  
 +  # While a resident evaluator records what evaluations read from local
 +  # sources, every use of a source's metadata (rev, lastModified, ...) is
 +  # noted too: an answer that used it does not carry over to a revision with
 +  # other metadata. Otherwise the metadata is passed through untouched.
-+  recordingReads = (builtins.__penixRecordingReads or (_: false)) null;
++  recordingReads = (builtins.__pnixRecordingReads or (_: false)) null;
 +  exposeInfo =
 +    sourceInfo:
 +    if recordingReads then
 +      mapAttrs (
-+        name: value: if name == "outPath" then value else builtins.__penixMeta sourceInfo.outPath value
++        name: value: if name == "outPath" then value else builtins.__pnixMeta sourceInfo.outPath value
 +      ) sourceInfo
 +    else
 +      sourceInfo;

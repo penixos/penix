@@ -1,4 +1,4 @@
-{ penixPackages }:
+{ pnixPackages }:
 {
   config,
   lib,
@@ -12,9 +12,9 @@ let
     mkIf
     types
     ;
-  cfg = config.services.penix-evald;
-  package = penixPackages.${pkgs.stdenv.hostPlatform.system}.penix-evald;
-  unit = user: "penix-evald-${user}";
+  cfg = config.services.pnix-evald;
+  package = pnixPackages.${pkgs.stdenv.hostPlatform.system}.pnix-evald;
+  unit = user: "pnix-evald-${user}";
 
   instance = types.submodule {
     options = {
@@ -32,12 +32,12 @@ let
   };
 in
 {
-  options.services.penix-evald = {
-    enable = mkEnableOption "resident penix evaluators that systemd starts on demand, one per listed user, so commands run by services and CI jobs reach one that is already warm";
+  options.services.pnix-evald = {
+    enable = mkEnableOption "resident pnix evaluators that systemd starts on demand, one per listed user, so commands run by services and CI jobs reach one that is already warm";
     users = mkOption {
       type = types.attrsOf instance;
       default.root = { };
-      description = "The users that get an evaluator, listening on /run/penix-evald/<user>.sock.";
+      description = "The users that get an evaluator, listening on /run/pnix-evald/<user>.sock.";
     };
     idleExit = mkOption {
       type = types.ints.unsigned;
@@ -60,10 +60,10 @@ in
     systemd.sockets = lib.mapAttrs' (
       user: _:
       lib.nameValuePair (unit user) {
-        description = "penix's resident evaluator for ${user}";
+        description = "pnix's resident evaluator for ${user}";
         wantedBy = [ "sockets.target" ];
         socketConfig = {
-          ListenStream = "/run/penix-evald/${user}.sock";
+          ListenStream = "/run/pnix-evald/${user}.sock";
           SocketUser = user;
           SocketMode = "0600";
           DirectoryMode = "0755";
@@ -74,22 +74,22 @@ in
     systemd.services = lib.mapAttrs' (
       user: instance:
       lib.nameValuePair (unit user) {
-        description = "penix's resident evaluator for ${user}";
+        description = "pnix's resident evaluator for ${user}";
         requires = [ "${unit user}.socket" ];
         environment = {
-          PENIX_EVALD_IDLE_EXIT = toString cfg.idleExit;
-          PENIX_EVALD_CACHE = "/var/cache/penix-evald-${user}";
+          PNIX_EVALD_IDLE_EXIT = toString cfg.idleExit;
+          PNIX_EVALD_CACHE = "/var/cache/pnix-evald-${user}";
           HOME = config.users.users.${user}.home or "/var/empty";
         }
         // lib.optionalAttrs (cfg.maxResidentMiB != null) {
-          PENIX_EVALD_MAX_RESIDENT_MIB = toString cfg.maxResidentMiB;
+          PNIX_EVALD_MAX_RESIDENT_MIB = toString cfg.maxResidentMiB;
         }
         // instance.environment;
         serviceConfig = {
           User = user;
-          ExecStart = "${lib.getExe' package "penix-evald"} serve /run/penix-evald/${user}.sock";
+          ExecStart = "${lib.getExe' package "pnix-evald"} serve /run/pnix-evald/${user}.sock";
           MemoryMax = cfg.memoryMax;
-          CacheDirectory = "penix-evald-${user}";
+          CacheDirectory = "pnix-evald-${user}";
           Restart = "on-failure";
         }
         // instance.serviceConfig;

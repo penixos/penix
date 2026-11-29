@@ -1,0 +1,120 @@
+--- a/src/libexpr/include/nix/expr/eval.hh
++++ b/src/libexpr/include/nix/expr/eval.hh
+@@ -26,6 +26,8 @@
+ #include <boost/unordered/concurrent_flat_map_fwd.hpp>
+ 
+ #include <map>
++#include <mutex>
++#include <set>
+ #include <optional>
+ #include <functional>
+ #include <span>
+@@ -390,6 +392,21 @@
+      */
+     const ref<boost::concurrent_flat_map<std::string, RootValue>> sharedValues;
+ 
++    /**
++     * Names that `builtins.pnixIdentity` gives the overlays of flake
++     * inputs shared through `sharedValues`, keyed by the closure's
++     * environment and expression. Those closures live in shared values, so
++     * their addresses are never reused.
++     */
++    struct PnixIdentities
++    {
++        std::mutex mutex;
++        std::set<std::string> scanned;
++        std::map<std::pair<const void *, const void *>, std::string> names;
++    };
++
++    const ref<PnixIdentities> pnixIdentities;
++
+     SymbolTable symbols;
+     PosTable positions;
+ 
+--- a/src/libexpr/eval.cc
++++ b/src/libexpr/eval.cc
+@@ -288,6 +288,7 @@
+     : fetchSettings{fetchSettings}
+     , settings{settings}
+     , sharedValues(make_ref<decltype(sharedValues)::element_type>())
++    , pnixIdentities(make_ref<PnixIdentities>())
+     , symbols(StaticEvalSymbols::staticSymbolTable())
+     , repair(NoRepair)
+     , storeFS(makeMountedSourceAccessor({
+--- a/src/libexpr/primops.cc
++++ b/src/libexpr/primops.cc
+@@ -1311,6 +1311,74 @@
+       keeps the shared values across evaluations.
+     )",
+     .impl = prim_pnixShare,
++});
++
++static void prim_pnixIdentity(EvalState & state, const PosIdx pos, Value ** args, Value & v)
++{
++    state.forceValue(*args[0], pos);
++    if (!args[0]->isLambda()) {
++        v.mkNull();
++        return;
++    }
++    auto lambda = args[0]->lambda();
++    auto id = std::make_pair((const void *) lambda.env, (const void *) lambda.fun);
++
++    auto & identities = *state.pnixIdentities;
++    std::vector<std::pair<std::string, Value *>> pending;
++    {
++        std::lock_guard lock(identities.mutex);
++        state.sharedValues->cvisit_all([&](const auto & i) {
++            if (i.first.starts_with("flake-input:") && *i.second && !identities.scanned.contains(i.first))
++                pending.emplace_back(i.first, *i.second);
++        });
++        for (auto & entry : pending)
++            identities.scanned.insert(entry.first);
++    }
++
++    auto sOverlays = state.symbols.create("overlays");
++    for (auto & [key, flake] : pending) {
++        try {
++            state.forceValue(*flake, pos);
++            if (flake->type() != nAttrs)
++                continue;
++            auto overlays = flake->attrs()->get(sOverlays);
++            if (!overlays)
++                continue;
++            state.forceValue(*overlays->value, pos);
++            if (overlays->value->type() != nAttrs)
++                continue;
++            for (auto & attr : *overlays->value->attrs()) {
++                state.forceValue(*attr.value, pos);
++                if (!attr.value->isLambda())
++                    continue;
++                auto overlay = attr.value->lambda();
++                std::lock_guard lock(identities.mutex);
++                identities.names.emplace(
++                    std::make_pair((const void *) overlay.env, (const void *) overlay.fun),
++                    key + "/overlays/" + std::string(state.symbols[attr.name]));
++            }
++        } catch (Error &) {
++        }
++    }
++
++    std::lock_guard lock(identities.mutex);
++    auto name = identities.names.find(id);
++    if (name == identities.names.end())
++        v.mkNull();
++    else
++        v.mkString(name->second, state.mem);
++}
++
++static RegisterPrimOp primop_pnixIdentity({
++    .name = "__pnixIdentity",
++    .args = {"f"},
++    .doc = R"(
++      Return a name for the function *f* if it is an overlay of a flake input
++      this evaluator shares (`overlays.<name>` of that input), and `null`
++      otherwise. Two functions with the same name are the same function, so
++      the name can key `builtins.pnixShare`.
++    )",
++    .impl = prim_pnixIdentity,
+ });
+ 
+ static void prim_seq(EvalState & state, const PosIdx pos, Value ** args, Value & v)

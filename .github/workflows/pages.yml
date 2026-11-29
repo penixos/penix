@@ -1,5 +1,5 @@
 # Builds site/, the WebAssembly swarm included, and publishes it to GitHub
-# Pages at penix.dev. It runs on the GitHub mirror when main changes the site.
+# Pages at pnix.dev. It runs on the GitHub mirror when main changes the site.
 name: Pages
 
 on:

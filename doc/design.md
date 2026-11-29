@@ -1,7 +1,7 @@
-# Penix design (v0)
+# Pnix design (v0)
 
-PerformantNix (penix) is Nix focused on speed: Determinate's nix-src with penix's patches and tools. PenixOS, a minimal
-distribution built on penix, lives in the same repository under `penixos/`.
+PerformantNix (pnix) is Nix focused on speed: Determinate's nix-src with pnix's patches and tools. PnixOS, a minimal
+distribution built on pnix, lives in the same repository under `pnixos/`.
 
 ## Goals and non-goals
 
@@ -16,13 +16,13 @@ recipes, forking nixpkgs.
 
 | Decision | Choice | Reason |
 |---|---|---|
-| Nix base | DeterminateSystems/nix-src as a flake input, with penix's changes as patches (changed from a full fork of upstream NixOS/nix on 2026-11-27) | Its parallel evaluator and evaluator work evaluate our NixOS desktops about 2x faster than upstream with identical `.drv` files, and porting that into an upstream base would mean re-doing ~6,000 lines of evaluator changes as they evolve |
+| Nix base | DeterminateSystems/nix-src as a flake input, with pnix's changes as patches (changed from a full fork of upstream NixOS/nix on 2026-11-27) | Its parallel evaluator and evaluator work evaluate our NixOS desktops about 2x faster than upstream with identical `.drv` files, and porting that into an upstream base would mean re-doing ~6,000 lines of evaluator changes as they evolve |
 | Inputs | upstream sources, never FlakeHub | nixpkgs from channels.nixos.org, flake-parts and git-hooks from GitHub, pinned like upstream's lock |
-| Crash reporting | Sentry disabled at build time | Nothing in penix reports anywhere; OpenTelemetry stays opt-in (needs an endpoint) |
+| Crash reporting | Sentry disabled at build time | Nothing in pnix reports anywhere; OpenTelemetry stays opt-in (needs an endpoint) |
 | Language for new components | Rust | Performance-critical systems code linked into a C++ codebase: cheap FFI, no GC pauses, mature crates (HTTP/2, zstd/xz, SQLite, gitoxide) |
 | Store database | SQLite, upstream schema | Required by the compatibility contract below |
 | Binary cache | keep cache.nixos.org | Rebuilding nixpkgs from source is not viable |
-| Flake framework for penix and PenixOS outputs | none: plain attrsets, no core-flake | Lean and fast to evaluate; nothing evaluated that isn't needed |
+| Flake framework for pnix and PnixOS outputs | none: plain attrsets, no core-flake | Lean and fast to evaluate; nothing evaluated that isn't needed |
 
 ## Compatibility contract
 
@@ -32,8 +32,8 @@ These stay identical to upstream. Everything else may change.
    cache.nixos.org keeps hitting.
 2. The same language semantics, including laziness. Error messages may differ.
 3. The same on-disk store: `/nix/store`, NAR, narinfo, signatures and the
-   SQLite schema. Upstream Nix can operate on a penix store, so uninstalling
-   penix is always safe.
+   SQLite schema. Upstream Nix can operate on a pnix store, so uninstalling
+   pnix is always safe.
 4. The upstream daemon protocol, so `nixos-rebuild`, nix-direnv,
    nix-output-monitor and similar tools keep working.
 5. The `flake.lock` format.
@@ -41,12 +41,12 @@ These stay identical to upstream. Everything else may change.
 ## Architecture
 
 ```
-penix CLI  (also installed as nix, nix-build, nix-store, …)
+pnix CLI  (also installed as nix, nix-build, nix-store, …)
   │
   ├── Evaluator ─── trace cache, parse cache
   │      └── intrinsics: native versions of hot nixpkgs lib functions
   │
-  └── store client ──(upstream protocol | penix protocol)──► penixd
+  └── store client ──(upstream protocol | pnix protocol)──► pnixd
                                                      ├── store DB
                                                      ├── substituter
                                                      ├── builder (sandbox + native fast path)
@@ -91,13 +91,13 @@ the store, single-threaded evaluation.
 - Approach: optimise the C++ evaluator first. A new Rust evaluator replaces it
   only once it produces identical `.drv` files across all of nixpkgs.
 
-### 3. penixd (daemon and store)
+### 3. pnixd (daemon and store)
 
 - Concurrent clients, per-path locks instead of a global lock.
 - SQLite with the upstream schema; one transaction per closure; one durability
-  sync per batch rather than per path. Penix-only data (traces, cache metadata)
+  sync per batch rather than per path. Pnix-only data (traces, cache metadata)
   lives in a separate database.
-- Speaks the upstream worker protocol plus a penix protocol with batched
+- Speaks the upstream worker protocol plus a pnix protocol with batched
   queries and streamed progress.
 - Garbage collection runs concurrently with builds.
 
@@ -109,7 +109,7 @@ decompress, unpack and hash straight into the store with no temporary files,
 then one batched registration.
 
 cache.nixos.org's compression is fixed; parallelism across paths is not.
-Penix's own cache would use zstd and content-defined chunking; reuse Attic
+Pnix's own cache would use zstd and content-defined chunking; reuse Attic
 rather than writing one.
 
 ### 5. Builder
@@ -133,10 +133,10 @@ inputs in parallel, cache tarballs by hash, keep the lock format.
 
 | Test | Checks | When |
 |---|---|---|
-| `.drv` identity | nixpkgs release set, NixOS configurations and NixOS tests evaluated by upstream Nix and penix; every drvPath matches | A slice per PR; full set nightly against nixpkgs-unstable |
+| `.drv` identity | nixpkgs release set, NixOS configurations and NixOS tests evaluated by upstream Nix and pnix; every drvPath matches | A slice per PR; full set nightly against nixpkgs-unstable |
 | Language | upstream language test suite plus differential fuzzing of values and errors | Every PR |
 | Intrinsics | each native implementation against its Nix original on generated inputs, including strictness | Every PR |
-| Store compatibility | upstream Nix on a penix store, and the reverse | Every PR |
+| Store compatibility | upstream Nix on a pnix store, and the reverse | Every PR |
 | Fast-path builds | NAR equality with a normal build | Nightly |
 | Benchmarks | B1–B7; a regression fails the PR | Every PR |
 
@@ -158,34 +158,34 @@ under 100 ms.
 0. Fork, comparison harness, benchmarks, profiling baseline.
 1. Trace cache, batched substitution and registration, lazy trees, trivial
    builder fast path, in the C++ codebase.
-2. penixd replaces the daemon.
+2. pnixd replaces the daemon.
 3. New evaluator and intrinsics.
-4. Optional bash-free stdenv for penix's own packages, with its own cache.
+4. Optional bash-free stdenv for pnix's own packages, with its own cache.
 
 ## Repository layout
 
-penix does not carry a copy of Nix. Determinate's nix-src is a pinned flake
-input; penix's changes to it are patch files applied to its components.
+pnix does not carry a copy of Nix. Determinate's nix-src is a pinned flake
+input; pnix's changes to it are patch files applied to its components.
 
 ```
 flake.nix               inputs: nixpkgs (channels.nixos.org), nix-src (GitHub)
-nix/nix.nix             nix-src's components with penix's patches and switches
-nix/patches/            penix's changes to Nix's C++
-nix/tools.nix           penix-evald, penix-harness, apps, checks, dev shell
+nix/nix.nix             nix-src's components with pnix's patches and switches
+nix/patches/            pnix's changes to Nix's C++
+nix/tools.nix           pnix-evald, pnix-harness, apps, checks, dev shell
 nix/outputs.nix         every flake output, as plain attrsets
-src/penix-evald/        Rust: the resident evaluator
-src/penix-harness/      Rust: the .drv oracle and benchmarks
-penixos/                PenixOS modules and example systems
+src/pnix-evald/        Rust: the resident evaluator
+src/pnix-harness/      Rust: the .drv oracle and benchmarks
+pnixos/                PnixOS modules and example systems
 doc/                    design, measurements, research
 ```
 
 nix-src builds with the nixpkgs revision Determinate tests it against, fetched
-from GitHub instead of FlakeHub. PenixOS and the harness use their own pinned
+from GitHub instead of FlakeHub. PnixOS and the harness use their own pinned
 nixpkgs. Updating Nix means bumping `nix-src` in `flake.lock`; a patch that no
 longer applies fails the build. To work on a patch, check out nix-src at the
 locked revision, apply `nix/patches/`, edit, and export the diff.
 
 ## Phase 0 tooling
 
-`penix-harness` (`src/penix-harness/`) is documented in
+`pnix-harness` (`src/pnix-harness/`) is documented in
 [harness.md](harness.md).

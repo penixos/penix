@@ -1,6 +1,6 @@
-# penix-harness
+# pnix-harness
 
-Two checks that every penix change has to pass, run with a reference Nix
+Two checks that every pnix change has to pass, run with a reference Nix
 (default: nixpkgs' `nixVersions.latest`) and a candidate Nix (default: this
 repository's `nix-cli`) side by side.
 
@@ -11,12 +11,12 @@ nix run .#bench -- --list   list the benchmarks
 ```
 
 Both accept `--nixpkgs`, `--reference`, `--candidate` (a Nix `bin`
-directory) and `--out` (default `penix-harness-out/`). `--help` lists the
+directory) and `--out` (default `pnix-harness-out/`). `--help` lists the
 rest.
 
 ## oracle
 
-The compatibility contract says penix must produce the same `.drv` as
+The compatibility contract says pnix must produce the same `.drv` as
 upstream for every expression. The oracle checks that on the largest
 expression there is: nixpkgs.
 

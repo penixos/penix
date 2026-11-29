@@ -16,5 +16,5 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-# Not part of the penix workspace.
+# Not part of the pnix workspace.
 [workspace]

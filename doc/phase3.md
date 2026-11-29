@@ -1,12 +1,12 @@
-# Phase 3: penix's own `nix`, shared package sets, fast tiny builds
+# Phase 3: pnix's own `nix`, shared package sets, fast tiny builds
 
 Measured on an aarch64-darwin laptop (16 GiB) unless stated otherwise. Every
 timing is a median of five runs.
 
 ## `nix` through the resident evaluator
 
-penix's `nix` (`packages.penix`, also `packages.default`) is Nix's own package
-with one change: `bin/nix` is `penix-nix`, a small front end. It handles two
+pnix's `nix` (`packages.pnix`, also `packages.default`) is Nix's own package
+with one change: `bin/nix` is `pnix-nix`, a small front end. It handles two
 forms itself:
 
 - `nix build INSTALLABLE` and `nix eval --raw INSTALLABLE`, where the
@@ -16,7 +16,7 @@ forms itself:
   `--rebuild`, `--dry-run`, `--fallback`, `--show-trace`, verbosity and
   `--log-format`.
 
-For those, it asks `penix-evald` to resolve the installable exactly as Nix
+For those, it asks `pnix-evald` to resolve the installable exactly as Nix
 does (attribute path candidates `packages.<system>.`, `legacyPackages.<system>.`
 then the path itself; outputs from `outputSpecified`/`outputName`, then
 `meta.outputsToInstall`, else `out`), then runs the real `nix build DRV^OUTPUTS`
@@ -34,11 +34,11 @@ to plain `nix` for every case tested: default package, `outputsToInstall`
 attribute paths, raw strings and derivations, missing attributes and type
 errors.
 
-| | plain `nix` | penix `nix` |
+| | plain `nix` | pnix `nix` |
 |---|---|---|
 | small flake, `nix build --dry-run .#hello`, unchanged | 0.08 s | 0.08 s |
 | same, after an edit | 0.59 s | 0.08 s |
-| PenixOS toplevel, `nix build --dry-run`, unchanged | 0.12 s | 0.11 s |
+| PnixOS toplevel, `nix build --dry-run`, unchanged | 0.12 s | 0.11 s |
 | same, after an edit | 5.17 s | 1.78 s |
 
 The front end also resolves `nix shell` (any number of installables, `-c`),
@@ -58,7 +58,7 @@ itself), runs the real `nix`.
 
 On this repository (a git working tree), five-run medians:
 
-| | unchanged: plain → penix | after an edit: plain → penix |
+| | unchanged: plain → pnix | after an edit: plain → pnix |
 |---|---|---|
 | `nix develop -c true` | 1.64 → 0.49 s | 1.37 → 1.10 s |
 | `nix eval --json` of a NixOS option | 0.59 → 0.01 s | 0.63 → 0.45 s |
@@ -75,13 +75,13 @@ build --json -- FLAKE#…system`; the front end accepts that experimental-featur
 flag when it names only `nix-command` and `flakes`, which the evaluator has on,
 and a `--` before the one installable. A nix-darwin configuration (with
 home-manager), that exact command after an edit that changes the system,
-penix's daemon in every case:
+pnix's daemon in every case:
 
 | | after a real edit | unchanged |
 |---|---|---|
 | upstream Nix 2.34.9 | 22.3 s | 0.13 s |
-| penix's Nix, front end not used | 15.1 s | 0.15 s |
-| penix's `nix` | 7.5 s | 0.13 s |
+| pnix's Nix, front end not used | 15.1 s | 0.15 s |
+| pnix's `nix` | 7.5 s | 0.13 s |
 
 Each edit set a fresh value, so no evaluation cache could answer: Nix's own
 cache is on disk, keyed by content and shared between versions.
@@ -99,7 +99,7 @@ symlink target (patch `reuse-unchanged-answers.patch`; plain Nix never turns
 recording on). Two other uses are recorded because they reveal a source without
 reading it: its whole store path reaching a derivation or `builtins.toFile`
 (devirtualization), and its metadata (`rev`, `lastModified`, `narHash`, ...),
-which `call-flake.nix` passes through `builtins.__penixMeta`.
+which `call-flake.nix` passes through `builtins.__pnixMeta`.
 
 After building an answer for `nix build` or `nix develop`, the evaluator keeps
 it with that record. For a later revision it compares the lock file's shape and
@@ -111,7 +111,7 @@ shared across evaluations count for every answer that uses them, so the record
 is a superset of what an answer depends on.
 
 On a flake of three NixOS hosts, building one host's system after a commit
-(penix's `nix`, warm evaluator; every `.drv` compared with plain `nix eval`):
+(pnix's `nix`, warm evaluator; every `.drv` compared with plain `nix eval`):
 
 | commit | time | |
 |---|---|---|
@@ -120,7 +120,7 @@ On a flake of three NixOS hosts, building one host's system after a commit
 | changes a comment in this host's files | 1.8 s | evaluated |
 | dirty edit to another host's file | 0.48 s | reused |
 
-`PENIX_EVALD_DEPS_DIR=DIR` makes the evaluator write each record it keeps to
+`PNIX_EVALD_DEPS_DIR=DIR` makes the evaluator write each record it keeps to
 DIR, to see what an answer depends on.
 
 The front end now sends every installable of a command in one request. The
@@ -140,7 +140,7 @@ with the job, so the next one is cold. `nixosModules.evaluator` gives listed
 users a socket-activated evaluator:
 
 ```nix
-services.penix-evald = {
+services.pnix-evald = {
   enable = true;
   users.root = { };
   users.ci-runner = {
@@ -150,16 +150,16 @@ services.penix-evald = {
 };
 ```
 
-Each listens on `/run/penix-evald/<user>.sock`, which penix's `nix` tries
+Each listens on `/run/pnix-evald/<user>.sock`, which pnix's `nix` tries
 before starting its own; it exits after `idleExit` seconds without a request
 and is limited to `memoryMax`. An instance must get its callers' Nix settings,
 as the example does for a runner that reads tokens through
 `NIX_USER_CONF_FILES`.
 
-`nixosModules.fast` builds systemd's unit trees with `penix-units` (below) on
+`nixosModules.fast` builds systemd's unit trees with `pnix-units` (below) on
 any NixOS machine.
 
-## Any NixOS flake: `penix.lib.nixosSystem`
+## Any NixOS flake: `pnix.lib.nixosSystem`
 
 `nixpkgs.lib.nixosSystem` instantiates nixpkgs inside the module system, from
 arguments that are lazy and, with `nixpkgs.hostPlatform`, contain functions.
@@ -168,15 +168,15 @@ Determinate's evaluator caches a thunk's failure permanently, including
 infinite recursion, so forcing an argument that refers back to the package set
 being built would break evaluations upstream accepts. It is not done.
 
-Instead `penix.lib.nixosSystem { nixpkgs, system, config, overlays, modules,
+Instead `pnix.lib.nixosSystem { nixpkgs, system, config, overlays, modules,
 specialArgs }` builds the package set itself and passes it as `nixpkgs.pkgs`.
 When `config` is plain data and `overlays` is empty, the set is shared through
-`builtins.penixShare`, keyed by the nixpkgs source, the system and the config.
+`builtins.pnixShare`, keyed by the nixpkgs source, the system and the config.
 Modules that set `nixpkgs.config` fail NixOS's own assertion instead of being
 ignored. The toplevel `.drv` is identical to the same configuration through
 `nixpkgs.lib.nixosSystem`. (`readOnlyPkgs` would change the NixOS manual's
 option list and therefore every derivation above it, so the generic helper does
-not use it; PenixOS, which has no manual, does.)
+not use it; PnixOS, which has no manual, does.)
 
 A small standard configuration (OpenSSH, documentation off), `nix eval --raw
 …toplevel.drvPath` after an edit:
@@ -184,11 +184,11 @@ A small standard configuration (OpenSSH, documentation off), `nix eval --raw
 | | time |
 |---|---|
 | plain `nix` | 3.7 s |
-| penix `nix`, `nixpkgs.lib.nixosSystem` | 1.8 s |
-| penix `nix`, `penix.lib.nixosSystem` | 0.8 s |
+| pnix `nix`, `nixpkgs.lib.nixosSystem` | 1.8 s |
+| pnix `nix`, `pnix.lib.nixosSystem` | 0.8 s |
 
 Overlays share too when they come from flake inputs the evaluator shares.
-`builtins.penixIdentity f` (patch `penix-identity-primop.patch`) names `f`
+`builtins.pnixIdentity f` (patch `pnix-identity-primop.patch`) names `f`
 when it is `overlays.<name>` of such an input (the input's sharing key, which
 is its locked identity, plus the overlay's name) and returns `null` otherwise.
 Those overlays live inside shared values, so their closures are never freed
@@ -196,11 +196,11 @@ and an address is never reused; overlays written in the configuring flake get
 no name, are not shared, and are not kept alive. With one overlay, a small
 configuration after an edit (identical `.drv` in every case):
 
-| | plain `nix` | penix `nix` |
+| | plain `nix` | pnix `nix` |
 |---|---|---|
 | `nixpkgs.lib.nixosSystem` with `nixpkgs.overlays` | 2.86 s | 1.44 s |
-| `penix.lib.nixosSystem`, overlay from an input | 2.72 s | 0.75 s |
-| `penix.lib.nixosSystem`, overlay written inline | 2.81 s | 1.74 s |
+| `pnix.lib.nixosSystem`, overlay from an input | 2.72 s | 0.75 s |
+| `pnix.lib.nixosSystem`, overlay written inline | 2.81 s | 1.74 s |
 
 Inputs must be locked for any of this: a flake input that cannot be locked (a
 dirty `git+file` input) makes the evaluator decline, and plain `nix` runs.
@@ -215,22 +215,22 @@ else the front end hands to the real `nix`. On a nix-darwin configuration with
 home-manager, a full evaluation took 9.9 s on one core and 6.2 s on ten.
 `eval-cores = 1` restores the old behaviour.
 
-## nix-darwin: `penix.lib.darwinSystem`
+## nix-darwin: `pnix.lib.darwinSystem`
 
-`penix.lib.darwinSystem { nix-darwin, nixpkgs, system, config, overlays,
+`pnix.lib.darwinSystem { nix-darwin, nixpkgs, system, config, overlays,
 modules, specialArgs }` is to nix-darwin's `darwinSystem` what
-`penix.lib.nixosSystem` is to NixOS: it passes a shared package set as
+`pnix.lib.nixosSystem` is to NixOS: it passes a shared package set as
 `nixpkgs.pkgs`. A module that sets `nixpkgs.config` fails nix-darwin's own
 assertion; move that config into `config` (and clear the module's value with
 `mkForce { }` when it is the same). On a nix-darwin configuration with
 home-manager the system `.drv` is unchanged, and evaluation after an edit
-takes 3.2 s instead of 4.0 s through penix's `nix`. Of what remains, a profile
+takes 3.2 s instead of 4.0 s through pnix's `nix`. Of what remains, a profile
 puts 44% in home-manager's module evaluation, 26% in nix-darwin's and 7% in
 the option documentation; module evaluation is per-edit work.
 
 ## Tiny builds: the cost is the binary cache, not the daemon
 
-In a PenixOS VM (penix's daemon, 4 cores, store on tmpfs), a derivation with no
+In a PnixOS VM (pnix's daemon, 4 cores, store on tmpfs), a derivation with no
 inputs that writes one file:
 
 | | per build |
@@ -262,7 +262,7 @@ rounds alternating daemons:
 | | per chain |
 |---|---|
 | Determinate's daemon | 1.48–1.66 s |
-| penix's daemon | 0.59–0.62 s |
+| pnix's daemon | 0.59–0.62 s |
 | either, no substituters | 0.20 s |
 
 What remains above the floor is one round trip to the cache instead of six.
@@ -274,7 +274,7 @@ store is the local store, opened in-process, and the daemon is not involved.)
 `nix run .#oracle -- --full` with all patches above, against nixpkgs'
 `nixVersions.latest`, on the nixpkgs this repository pins:
 
-| system | packages compared | mismatches | NixOS systems | CPU, upstream → penix | peak memory |
+| system | packages compared | mismatches | NixOS systems | CPU, upstream → pnix | peak memory |
 |---|---|---|---|---|---|
 | aarch64-linux | 77,313 | 0 | 3 | 391 → 308 s | 4.3 → 2.3 GiB |
 | aarch64-darwin | 64,245 | 0 | — | 348 → 264 s | 2.7 → 2.7 GiB |
@@ -286,38 +286,38 @@ No attribute was missing on either side and no evaluation failed.
 
 NixOS builds `system-units`, `user-units` and `initrd-units` with a shell
 script that starts a process for every symlink: 1.25 s of CPU for 423 units.
-PenixOS replaces `utils.systemdUtils.lib.generateUnits` with `penix-units`, one
+PnixOS replaces `utils.systemdUtils.lib.generateUnits` with `pnix-units`, one
 Rust process reading a spec, built as a raw derivation with no shell. The
-`penixos-units-equivalence` check builds all three trees both ways and requires
+`pnixos-units-equivalence` check builds all three trees both ways and requires
 `diff -r --no-dereference` to find nothing. The derivations are local-only, so
 no cache is lost.
 
 ## Binary cache
 
 `nix run .#cache-push -- DIRECTORY [INSTALLABLE...]` signs paths with the key
-in `~/.config/penix/cache-key.secret` and writes a static binary cache any web
-server can serve (default: `penix`, `penix-evald` and `penix-nix` for the
-current system). The public key is in `nix/cache.nix`; PenixOS trusts it once
-`penixos.cache.url` is set. `nix copy` copies whole closures, so the directory
+in `~/.config/pnix/cache-key.secret` and writes a static binary cache any web
+server can serve (default: `pnix`, `pnix-evald` and `pnix-nix` for the
+current system). The public key is in `nix/cache.nix`; PnixOS trusts it once
+`pnixos.cache.url` is set. `nix copy` copies whole closures, so the directory
 also holds paths cache.nixos.org has; clients still ask cache.nixos.org first.
 
-The cache is published at https://cache.penix.dev (key `penix-cache-2`), with
-x86_64-linux builds of those three packages and of bare PenixOS's `image`.
-`/images/penixos-x86_64.img.zst` there is the raw image `penixos/vm.sh` downloads.
+The cache is published at https://cache.pnix.dev (key `pnix-cache-1`), with
+x86_64-linux builds of those three packages and of bare PnixOS's `image`.
+`/images/pnixos-x86_64.img.zst` there is the raw image `pnixos/vm.sh` downloads.
 
-## PenixOS fixes found by running it
+## PnixOS fixes found by running it
 
-- `penixos-rebuild` run as root on `/etc/penixos` failed: libgit2 refuses a
+- `pnixos-rebuild` run as root on `/etc/pnixos` failed: libgit2 refuses a
   repository owned by another user. Evaluation now runs as the directory's
   owner; only building and activation run as root.
-- `penix-evald` as root opened the local store directly and tried to remount
+- `pnix-evald` as root opened the local store directly and tried to remount
   `/nix/store`; it now goes through the daemon.
 - First boot's `git add` hit the same ownership check; it now passes
   `safe.directory` for the configuration directory.
 - The evaluator now exits without running C++ static destructors, which could
   assert in Determinate's parallel evaluator.
 
-## nix-darwin on penix
+## nix-darwin on pnix
 
 `darwinModules.fast` puts shell functions in front of three commands nix-darwin's
 activation runs on every switch, and runs each only when it would change
@@ -327,7 +327,7 @@ reloaded after any change to users), and `launchctl asuser … defaults write`
 (compared, as parsed property lists, against one `defaults export` per
 domain). Settings changed by hand are still reset by the next switch.
 
-Under `sudo`, penix's `nix` resolves flake builds as the invoking user,
+Under `sudo`, pnix's `nix` resolves flake builds as the invoking user,
 against that user's warm evaluator; the evaluator's socket is in macOS's
 per-user temporary directory, so root and the user agree on it.
 

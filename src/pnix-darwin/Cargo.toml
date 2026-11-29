@@ -1,0 +1,14 @@
+[package]
+name = "pnix-darwin"
+version = "0.1.0"
+description = "Helpers that let nix-darwin activation skip work that would change nothing"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "pnix-plist-equal"
+path = "src/main.rs"
+
+[dependencies]
+plist = "1"

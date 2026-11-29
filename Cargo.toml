@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["src/penix-harness", "src/penix-evald", "src/penix-nix", "src/penix-darwin"]
+members = ["src/pnix-harness", "src/pnix-evald", "src/pnix-nix", "src/pnix-darwin"]
 
 [workspace.package]
 edition = "2024"

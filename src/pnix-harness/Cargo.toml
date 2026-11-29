@@ -1,0 +1,11 @@
+[package]
+name = "pnix-harness"
+version = "0.1.0"
+description = "Compares pnix against upstream Nix: identical .drv files across nixpkgs and NixOS, and benchmark timings"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc = "0.2"
+serde_json = "1"

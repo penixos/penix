@@ -8,11 +8,11 @@ let
 
   components = ((nix-src.lib.makeComponents { inherit pkgs; }).overrideSource nix-src).appendPatches [
     ./patches/fingerprint-locked-path-inputs.patch
-    ./patches/penix-share-primop.patch
+    ./patches/pnix-share-primop.patch
     ./patches/share-unchanged-flake-inputs.patch
     ./patches/locked-flake-fingerprint-c-api.patch
     ./patches/prefetch-substituter-info.patch
-    ./patches/penix-identity-primop.patch
+    ./patches/pnix-identity-primop.patch
     ./patches/parallel-eval-by-default.patch
     ./patches/reuse-unchanged-answers.patch
   ];

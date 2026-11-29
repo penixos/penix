@@ -1,5 +1,5 @@
 Let a resident evaluator share the evaluated outputs of flake inputs that did
-not change between evaluations (builtins.penixShare; no effect in plain Nix).
+not change between evaluations (builtins.pnixShare; no effect in plain Nix).
 
 diff --git a/src/libflake/call-flake.nix b/src/libflake/call-flake.nix
 index d1037ef..545b1b6 100644
@@ -9,11 +9,11 @@ index d1037ef..545b1b6 100644
          (resolveInput lockFile.nodes.${nodeName}.inputs.${builtins.head path})
          (builtins.tail path);
  
-+  # A resident evaluator (penix-evald) provides builtins.penixShare, which
++  # A resident evaluator (pnix-evald) provides builtins.pnixShare, which
 +  # returns one shared value per key for the lifetime of the evaluator, so an
 +  # input that did not change between evaluations is not evaluated again.
 +  # Plain Nix does not have it, and nothing is shared.
-+  share = builtins.penixShare or (_: value: value);
++  share = builtins.pnixShare or (_: value: value);
 +
 +  isRelativeNode =
 +    node: node.locked.type or null == "path" && builtins.substring 0 1 node.locked.path != "/";

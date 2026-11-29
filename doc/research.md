@@ -76,11 +76,11 @@ normal evaluation.
 - **Prior art:** none general. The flake eval cache stores only the
   requested attribute. Lix#925 mentions a user-space `drvPath` cache with no
   numbers.
-- **What PenixOS must do:** instantiate one `pkgs` (`readOnlyPkgs`) with a
+- **What PnixOS must do:** instantiate one `pkgs` (`readOnlyPkgs`) with a
   config that is plain data, for example an unfree allow-list instead of a
   predicate function, so the key is sound.
 
-### 2. Slim PenixOS defaults (distro) — −22% evaluation, many fewer local builds
+### 2. Slim PnixOS defaults (distro) — −22% evaluation, many fewer local builds
 
 Documentation, the NixOS manual, default fonts, containers and installer
 tools all off: 3.27 s → 2.54 s, measured. Turning documentation off alone
@@ -97,7 +97,7 @@ most of the 4–12 local builds after an edit and of the 284–292 on a first
 build. Recognise exact derivation shapes and build them natively, with no
 sandbox and no bash. Outputs must be byte-identical, which the oracle checks.
 `builtin:write-file` (nix#14011) is the upstream version of this idea.
-Together with the compiled unit linker (nixpkgs#479442, carried in PenixOS)
+Together with the compiled unit linker (nixpkgs#479442, carried in PnixOS)
 it removes about 3 s from any edit that touches a systemd unit.
 
 ### 4. Trimming the module list — dropped

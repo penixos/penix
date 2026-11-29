@@ -17,14 +17,14 @@ let
   pkgsFor = forAllSystems (system: import nixpkgs { inherit system; });
   nixFor = forAllSystems (system: import ./nix.nix { inherit lib nix-src system; });
 
-  penixLib = import ./lib.nix { inherit lib nixpkgs; };
+  pnixLib = import ./lib.nix { inherit lib nixpkgs; };
 
-  penixos = import ../penixos {
-    inherit lib nixpkgs penixLib;
-    penixSource = self;
-    penixFor = system: {
-      nix = tools.${system}.penix;
-      inherit (tools.${system}) penix-evald;
+  pnixos = import ../pnixos {
+    inherit lib nixpkgs pnixLib;
+    pnixSource = self;
+    pnixFor = system: {
+      nix = tools.${system}.pnix;
+      inherit (tools.${system}) pnix-evald;
     };
   };
   tools = forAllSystems (
@@ -36,17 +36,17 @@ let
     }
   );
 in
-penixos
+pnixos
 // {
-  lib = penixos.lib // {
-    inherit (penixLib) sharedPkgs nixosSystem darwinSystem;
+  lib = pnixos.lib // {
+    inherit (pnixLib) sharedPkgs nixosSystem darwinSystem;
   };
 
-  darwinModules.fast = import ../darwin/fast.nix { penixPackages = self.packages; };
+  darwinModules.fast = import ../darwin/fast.nix { pnixPackages = self.packages; };
 
-  nixosModules = penixos.nixosModules // {
+  nixosModules = pnixos.nixosModules // {
     fast = import ../nixos/fast.nix;
-    evaluator = import ../nixos/evaluator.nix { penixPackages = self.packages; };
+    evaluator = import ../nixos/evaluator.nix { pnixPackages = self.packages; };
   };
 
   packages = forAllSystems (
@@ -55,8 +55,8 @@ penixos
       nix = nixFor.${system};
     in
     {
-      default = tools.${system}.penix;
-      inherit (tools.${system}) penix;
+      default = tools.${system}.pnix;
+      inherit (tools.${system}) pnix;
       nix = nix.nix-cli;
       inherit (nix)
         nix-store-c
@@ -66,17 +66,17 @@ penixos
         nix-util-c
         ;
       inherit (tools.${system})
-        penix-evald
-        penix-harness
-        penix-nix
-        penix-darwin
+        pnix-evald
+        pnix-harness
+        pnix-nix
+        pnix-darwin
         ;
     }
     // lib.optionalAttrs (lib.hasSuffix "-linux" system) {
-      penixos-image = (penixos.lib.penixos.imageSystem system).config.system.build.image;
-      penixos-installer = (penixos.lib.penixos.installerSystem system).config.system.build.isoImage;
-      inherit (penixos.lib.penixos.bare system) image;
-      penixos-on-demand = (penixos.lib.penixos.bare system).onDemand;
+      pnixos-image = (pnixos.lib.pnixos.imageSystem system).config.system.build.image;
+      pnixos-installer = (pnixos.lib.pnixos.installerSystem system).config.system.build.isoImage;
+      inherit (pnixos.lib.pnixos.bare system) image;
+      pnixos-on-demand = (pnixos.lib.pnixos.bare system).onDemand;
     }
   );
 
@@ -84,13 +84,13 @@ penixos
     system:
     tools.${system}.apps
     // lib.optionalAttrs (system == "x86_64-linux") {
-      # nix run .#vm [-- --fresh]: build bare PenixOS here and boot it in QEMU (the host's).
+      # nix run .#vm [-- --fresh]: build bare PnixOS here and boot it in QEMU (the host's).
       vm = {
         type = "app";
-        program = "${pkgsFor.${system}.writeShellScript "penixos-vm" ''
-          exec ${pkgsFor.${system}.runtimeShell} ${../penixos/vm.sh} "$@" ${(penixos.lib.penixos.bare system).image}
+        program = "${pkgsFor.${system}.writeShellScript "pnixos-vm" ''
+          exec ${pkgsFor.${system}.runtimeShell} ${../pnixos/vm.sh} "$@" ${(pnixos.lib.pnixos.bare system).image}
         ''}";
-        meta.description = "Build bare PenixOS and boot it in a QEMU/KVM window";
+        meta.description = "Build bare PnixOS and boot it in a QEMU/KVM window";
       };
     }
   );
@@ -98,7 +98,7 @@ penixos
   checks = forAllSystems (
     system:
     tools.${system}.checks
-    // lib.optionalAttrs (lib.hasSuffix "-linux" system) (penixos.lib.penixos.checks system)
+    // lib.optionalAttrs (lib.hasSuffix "-linux" system) (pnixos.lib.pnixos.checks system)
   );
 
   devShells = forAllSystems (system: {

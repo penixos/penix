@@ -3,25 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>penix documentation</title>
-<meta name="description" content="How to install penix, how its nix uses the resident evaluator, shared package sets, evaluators for CI, faster switches, PenixOS and the oracle that keeps every .drv identical to upstream Nix.">
-<link rel="canonical" href="https://penix.dev/docs/">
+<title>pnix documentation</title>
+<meta name="description" content="How to install pnix, how its nix uses the resident evaluator, shared package sets, evaluators for CI, faster switches, PnixOS and the oracle that keeps every .drv identical to upstream Nix.">
+<link rel="canonical" href="https://pnix.dev/docs/">
 <meta name="theme-color" content="#08090b">
 <meta name="color-scheme" content="dark">
 <meta property="og:type" content="article">
-<meta property="og:site_name" content="penix">
-<meta property="og:url" content="https://penix.dev/docs/">
-<meta property="og:title" content="penix documentation">
-<meta property="og:description" content="Install penix, use its resident evaluator, share package sets, run evaluators for CI and build PenixOS.">
-<meta property="og:image" content="https://penix.dev/og.png">
+<meta property="og:site_name" content="pnix">
+<meta property="og:url" content="https://pnix.dev/docs/">
+<meta property="og:title" content="pnix documentation">
+<meta property="og:description" content="Install pnix, use its resident evaluator, share package sets, run evaluators for CI and build PnixOS.">
+<meta property="og:image" content="https://pnix.dev/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="The word penix drawn by a swarm of glowing ASCII characters on a dark background.">
+<meta property="og:image:alt" content="The word pnix drawn by a swarm of glowing ASCII characters on a dark background.">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="penix documentation">
-<meta name="twitter:description" content="Install penix, use its resident evaluator, share package sets, run evaluators for CI and build PenixOS.">
-<meta name="twitter:image" content="https://penix.dev/og.png">
-<meta name="twitter:image:alt" content="The word penix drawn by a swarm of glowing ASCII characters on a dark background.">
+<meta name="twitter:title" content="pnix documentation">
+<meta name="twitter:description" content="Install pnix, use its resident evaluator, share package sets, run evaluators for CI and build PnixOS.">
+<meta name="twitter:image" content="https://pnix.dev/og.png">
+<meta name="twitter:image:alt" content="The word pnix drawn by a swarm of glowing ASCII characters on a dark background.">
 <link rel="icon" href="../favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="../apple-touch-icon.png">
 <link rel="preload" href="../fonts/newsreader.woff2" as="font" type="font/woff2" crossorigin>
@@ -32,10 +32,10 @@
 <div class="sky" aria-hidden="true"></div>
 
 <header class="top">
-  <a href="../" data-calm>penix</a>
+  <a href="../" data-calm>pnix</a>
   <nav aria-label="Site" data-calm>
     <a href="./" aria-current="page">docs</a>
-    <a href="https://github.com/penixos/penix">source</a>
+    <a href="https://github.com/pnixos/pnix">source</a>
   </nav>
 </header>
 
@@ -44,60 +44,60 @@
     <p class="kicker">contents</p>
     <ol>
       <li><a href="#install">Install</a></li>
-      <li><a href="#nix">How penix's nix works</a></li>
+      <li><a href="#nix">How pnix's nix works</a></li>
       <li><a href="#package-sets">Shared package sets</a></li>
       <li><a href="#services">Evaluators for CI</a></li>
       <li><a href="#switches">Faster switches</a></li>
       <li><a href="#cache">The binary cache</a></li>
-      <li><a href="#penixos">PenixOS</a></li>
+      <li><a href="#pnixos">PnixOS</a></li>
       <li><a href="#checks">The oracle and benchmarks</a></li>
       <li><a href="#source">Building from source</a></li>
     </ol>
   </nav>
 
   <main class="doc" data-calm>
-    <h1>penix documentation</h1>
-    <p class="intro">penix is Determinate's Nix with patches and tools for speed, and PenixOS is a minimal NixOS built on it. This page covers installing penix, what its <code>nix</code> does differently, the library functions and modules the flake exports, PenixOS, and the checks every change has to pass.</p>
-    <p>Some things never change, whatever penix does to be faster. It produces the same <code>.drv</code> for every expression, so output paths match and cache.nixos.org keeps serving them. The language behaves the same, laziness included. The store on disk, the daemon protocol and the <code>flake.lock</code> format are upstream's, so <code>nixos-rebuild</code>, nix-direnv and nix-output-monitor keep working, and upstream Nix can take over a penix store at any time.</p>
+    <h1>pnix documentation</h1>
+    <p class="intro">pnix is Determinate's Nix with patches and tools for speed, and PnixOS is a minimal NixOS built on it. This page covers installing pnix, what its <code>nix</code> does differently, the library functions and modules the flake exports, PnixOS, and the checks every change has to pass.</p>
+    <p>Some things never change, whatever pnix does to be faster. It produces the same <code>.drv</code> for every expression, so output paths match and cache.nixos.org keeps serving them. The language behaves the same, laziness included. The store on disk, the daemon protocol and the <code>flake.lock</code> format are upstream's, so <code>nixos-rebuild</code>, nix-direnv and nix-output-monitor keep working, and upstream Nix can take over a pnix store at any time.</p>
 
     <section aria-labelledby="install">
       <h2 id="install">Install</h2>
       <h3>Try it in a shell</h3>
-<pre><code>nix shell github:penixos/penix
+<pre><code>nix shell github:pnixos/pnix
 nix build .#your-package</code></pre>
-      <p><code>nix shell</code> puts penix's <code>nix</code> first on your <code>PATH</code> for that shell. Inside a flake, <code>nix build</code>, <code>nix eval</code>, <code>nix develop</code>, <code>nix shell</code> and <code>nix run</code> then go through the resident evaluator, which starts on first use and exits after 5 minutes without a request. Its answers are kept on disk, so a fresh evaluator still reuses them.</p>
-      <p class="aside">There is no binary cache for penix yet, so the first run builds Nix from source, which takes a while.</p>
+      <p><code>nix shell</code> puts pnix's <code>nix</code> first on your <code>PATH</code> for that shell. Inside a flake, <code>nix build</code>, <code>nix eval</code>, <code>nix develop</code>, <code>nix shell</code> and <code>nix run</code> then go through the resident evaluator, which starts on first use and exits after 5 minutes without a request. Its answers are kept on disk, so a fresh evaluator still reuses them.</p>
+      <p class="aside">There is no binary cache for pnix yet, so the first run builds Nix from source, which takes a while.</p>
 
       <h3>On NixOS</h3>
 <pre><code>{
-  inputs.penix.url = "github:penixos/penix";
+  inputs.pnix.url = "github:pnixos/pnix";
 
-  outputs = { nixpkgs, penix, ... }: {
+  outputs = { nixpkgs, pnix, ... }: {
     nixosConfigurations.machine = nixpkgs.lib.nixosSystem {
       system = "x86_64-linux";
       modules = [
         ./configuration.nix
-        { nix.package = penix.packages.x86_64-linux.penix; }
+        { nix.package = pnix.packages.x86_64-linux.pnix; }
       ];
     };
   };
 }</code></pre>
-      <p>This makes penix the system's Nix, daemon included. To let the evaluator also keep your package set between rebuilds, build the system with <a href="#package-sets"><code>penix.lib.nixosSystem</code></a> instead.</p>
+      <p>This makes pnix the system's Nix, daemon included. To let the evaluator also keep your package set between rebuilds, build the system with <a href="#package-sets"><code>pnix.lib.nixosSystem</code></a> instead.</p>
 
       <h3>On nix-darwin</h3>
 <pre><code>modules = [
-  { nix.package = penix.packages.aarch64-darwin.penix; }
-  penix.darwinModules.fast
+  { nix.package = pnix.packages.aarch64-darwin.pnix; }
+  pnix.darwinModules.fast
 ];</code></pre>
-      <p><code>darwinModules.fast</code> skips work activation would repeat for nothing; see <a href="#switches">Faster switches</a>. <code>penix.lib.darwinSystem</code> shares the package set the way <code>penix.lib.nixosSystem</code> does on NixOS.</p>
+      <p><code>darwinModules.fast</code> skips work activation would repeat for nothing; see <a href="#switches">Faster switches</a>. <code>pnix.lib.darwinSystem</code> shares the package set the way <code>pnix.lib.nixosSystem</code> does on NixOS.</p>
 
       <h3>Turning it off</h3>
-      <p>With <code>PENIX_EVALD=0</code> in the environment, penix's <code>nix</code> runs the real <code>nix</code> for every command. It also steps aside by itself when <code>NIX_CONFIG</code> sets anything other than build settings.</p>
+      <p>With <code>PNIX_EVALD=0</code> in the environment, pnix's <code>nix</code> runs the real <code>nix</code> for every command. It also steps aside by itself when <code>NIX_CONFIG</code> sets anything other than build settings.</p>
     </section>
 
     <section aria-labelledby="nix">
-      <h2 id="nix">How penix's nix works</h2>
-      <p>penix's <code>nix</code> (<code>packages.penix</code>, also <code>packages.default</code>) is Nix's own package with one change: <code>bin/nix</code> is <code>penix-nix</code>, a small front end. Every other tool, such as <code>nix-daemon</code>, <code>nix-build</code> or <code>nix-store</code>, is the real binary.</p>
+      <h2 id="nix">How pnix's nix works</h2>
+      <p>pnix's <code>nix</code> (<code>packages.pnix</code>, also <code>packages.default</code>) is Nix's own package with one change: <code>bin/nix</code> is <code>pnix-nix</code>, a small front end. Every other tool, such as <code>nix-daemon</code>, <code>nix-build</code> or <code>nix-store</code>, is the real binary.</p>
       <p>The front end handles these commands itself when their installables are flake attributes (<code>ref#attr</code>, <code>.</code> or nothing):</p>
       <ul>
         <li><code>nix build</code>, <code>nix path-info</code> and <code>nix log</code>;</li>
@@ -105,20 +105,20 @@ nix build .#your-package</code></pre>
         <li><code>nix shell</code> with any number of installables, and <code>nix develop</code> and <code>nix print-dev-env</code> with one or none, which covers nix-direnv's <code>use flake</code>;</li>
         <li><code>nix run</code>, which builds the program's context with the real <code>nix build</code> and then runs it as <code>nix run</code> would.</li>
       </ul>
-      <p>For those it asks <code>penix-evald</code> to resolve the installables exactly as Nix does, then runs the real <code>nix</code> on the resulting derivations with your remaining flags. It accepts the flags that cannot change evaluation, such as <code>--no-link</code>, <code>-o</code>, <code>--print-out-paths</code>, <code>--json</code>, <code>-L</code>, <code>-k</code>, <code>-j</code>, <code>--rebuild</code>, <code>--dry-run</code> and <code>--show-trace</code>, plus <code>--override-input</code> and <code>--option</code> for settings that only shape fetching and building.</p>
+      <p>For those it asks <code>pnix-evald</code> to resolve the installables exactly as Nix does, then runs the real <code>nix</code> on the resulting derivations with your remaining flags. It accepts the flags that cannot change evaluation, such as <code>--no-link</code>, <code>-o</code>, <code>--print-out-paths</code>, <code>--json</code>, <code>-L</code>, <code>-k</code>, <code>-j</code>, <code>--rebuild</code>, <code>--dry-run</code> and <code>--show-trace</code>, plus <code>--override-input</code> and <code>--option</code> for settings that only shape fetching and building.</p>
       <p>Everything else, <code>nix flake check</code> included, runs the real <code>nix</code> with your original arguments, and so does any case the evaluator declines: an error, a lock file that needs updating, a changed <code>nix.conf</code>, an attribute that is not a derivation, an input that cannot be locked such as a dirty <code>git+file</code> input, or a flake with its own <code>schemas</code> output or a <code>nixConfig</code>. Errors and edge cases are therefore Nix's own.</p>
 
       <h3>What the evaluator keeps</h3>
       <ul>
         <li><strong>Unchanged flake inputs.</strong> Each input is keyed by its locked attributes and the keys of its own inputs, which determine its outputs in pure evaluation, so it is evaluated once. The root, overridden, relative and build-time inputs are never shared.</li>
-        <li><strong>Package sets</strong> built by <a href="#package-sets"><code>penix.lib.nixosSystem</code></a> and its siblings from configuration that is plain data.</li>
+        <li><strong>Package sets</strong> built by <a href="#package-sets"><code>pnix.lib.nixosSystem</code></a> and its siblings from configuration that is plain data.</li>
         <li><strong>Answers about an unchanged flake</strong>, keyed by the locked flake's fingerprint, the same key Nix's evaluation cache uses.</li>
         <li><strong>Answers across revisions.</strong> While it evaluates, the evaluator records every read it makes from local sources (each file's content hash, each <code>lstat</code>, directory listing and symlink target) and any use of a source's whole store path or its metadata. For a new revision it replays those reads against the new tree and reuses the answer when they all match.</li>
       </ul>
-      <p>Answers and the records behind them are a few kilobytes each, and they are kept on disk per user and settings fingerprint, in <code>PENIX_EVALD_CACHE</code> or else <code>~/.cache/penix/evald</code>, so any evaluator can answer from them. The evaluation state itself is large, so an evaluator exits after answering once its resident size passes <code>PENIX_EVALD_MAX_RESIDENT_MIB</code>, which defaults to an eighth of the machine's memory, between 1 and 4&nbsp;GiB. Even with an evaluator that exits after every request, an unchanged commit, or one that touches none of the files read, resolves in 0.6&nbsp;s.</p>
-      <p>Each request carries a fingerprint of the caller's Nix settings, made from its user configuration files and <code>NIX_CONFIG</code>, and an evaluator answers no caller whose settings differ from its own. Set <code>PENIX_EVALD_DEPS_DIR=DIR</code> to have the evaluator write each record it keeps to <code>DIR</code> and see what an answer depends on.</p>
+      <p>Answers and the records behind them are a few kilobytes each, and they are kept on disk per user and settings fingerprint, in <code>PNIX_EVALD_CACHE</code> or else <code>~/.cache/pnix/evald</code>, so any evaluator can answer from them. The evaluation state itself is large, so an evaluator exits after answering once its resident size passes <code>PNIX_EVALD_MAX_RESIDENT_MIB</code>, which defaults to an eighth of the machine's memory, between 1 and 4&nbsp;GiB. Even with an evaluator that exits after every request, an unchanged commit, or one that touches none of the files read, resolves in 0.6&nbsp;s.</p>
+      <p>Each request carries a fingerprint of the caller's Nix settings, made from its user configuration files and <code>NIX_CONFIG</code>, and an evaluator answers no caller whose settings differ from its own. Set <code>PNIX_EVALD_DEPS_DIR=DIR</code> to have the evaluator write each record it keeps to <code>DIR</code> and see what an answer depends on.</p>
       <table>
-        <caption>On the penix repository, five-run medians on an aarch64-darwin laptop.</caption>
+        <caption>On the pnix repository, five-run medians on an aarch64-darwin laptop.</caption>
         <thead><tr><th scope="col"></th><th scope="col">unchanged</th><th scope="col">after an edit</th></tr></thead>
         <tbody>
           <tr><th scope="row"><code>nix develop -c true</code></th><td>1.64 &rarr; 0.49 s</td><td>1.37 &rarr; 1.10 s</td></tr>
@@ -132,26 +132,26 @@ nix build .#your-package</code></pre>
 
     <section aria-labelledby="package-sets">
       <h2 id="package-sets">Shared package sets</h2>
-      <p><code>nixpkgs.lib.nixosSystem</code> instantiates nixpkgs inside the module system, which no sharing of flake inputs can reach. <code>penix.lib.nixosSystem</code> builds the package set itself and passes it in as <code>nixpkgs.pkgs</code>. When <code>config</code> is plain data and every overlay comes from a flake input the evaluator shares, that set is kept between evaluations, keyed by the nixpkgs source, the system, the config and the overlays. The system's toplevel <code>.drv</code> is identical to the same configuration built with <code>nixpkgs.lib.nixosSystem</code>.</p>
-<pre><code>nixosConfigurations.machine = penix.lib.nixosSystem {
+      <p><code>nixpkgs.lib.nixosSystem</code> instantiates nixpkgs inside the module system, which no sharing of flake inputs can reach. <code>pnix.lib.nixosSystem</code> builds the package set itself and passes it in as <code>nixpkgs.pkgs</code>. When <code>config</code> is plain data and every overlay comes from a flake input the evaluator shares, that set is kept between evaluations, keyed by the nixpkgs source, the system, the config and the overlays. The system's toplevel <code>.drv</code> is identical to the same configuration built with <code>nixpkgs.lib.nixosSystem</code>.</p>
+<pre><code>nixosConfigurations.machine = pnix.lib.nixosSystem {
   inherit nixpkgs;
   system = "x86_64-linux";
   config.allowUnfreePackages = [ "steam" ];
   modules = [ ./configuration.nix ];
 };</code></pre>
-      <p>It takes <code>nixpkgs</code> (penix's pinned nixpkgs when left out), <code>system</code>, <code>config</code>, <code>overlays</code>, <code>modules</code> and <code>specialArgs</code>. Keep <code>config</code> to data, for example an allow-list of unfree packages rather than a predicate function. A module that sets <code>nixpkgs.config</code> fails NixOS's own assertion instead of being ignored, so move that configuration into <code>config</code>.</p>
+      <p>It takes <code>nixpkgs</code> (pnix's pinned nixpkgs when left out), <code>system</code>, <code>config</code>, <code>overlays</code>, <code>modules</code> and <code>specialArgs</code>. Keep <code>config</code> to data, for example an allow-list of unfree packages rather than a predicate function. A module that sets <code>nixpkgs.config</code> fails NixOS's own assertion instead of being ignored, so move that configuration into <code>config</code>.</p>
       <p>Overlays share when they are <code>overlays.&lt;name&gt;</code> of a flake input the evaluator shares. An overlay written inline in your own flake has no stable name, so a set that uses one is rebuilt for each evaluation.</p>
       <ul>
-        <li><code>penix.lib.darwinSystem</code> takes the same arguments plus <code>nix-darwin</code> and does the same for nix-darwin's <code>darwinSystem</code>. Clear a module's <code>nixpkgs.config</code> with <code>lib.mkForce { }</code> once it has moved into <code>config</code>.</li>
-        <li><code>penix.lib.sharedPkgs { nixpkgs, system, config, overlays }</code> returns the shared package set on its own.</li>
-        <li><code>builtins.penixShare KEY VALUE</code>, which these build on, evaluates <code>VALUE</code> once per <code>KEY</code> for the lifetime of the evaluator. Plain Nix doesn't have it; the library falls back to evaluating normally.</li>
+        <li><code>pnix.lib.darwinSystem</code> takes the same arguments plus <code>nix-darwin</code> and does the same for nix-darwin's <code>darwinSystem</code>. Clear a module's <code>nixpkgs.config</code> with <code>lib.mkForce { }</code> once it has moved into <code>config</code>.</li>
+        <li><code>pnix.lib.sharedPkgs { nixpkgs, system, config, overlays }</code> returns the shared package set on its own.</li>
+        <li><code>builtins.pnixShare KEY VALUE</code>, which these build on, evaluates <code>VALUE</code> once per <code>KEY</code> for the lifetime of the evaluator. Plain Nix doesn't have it; the library falls back to evaluating normally.</li>
       </ul>
       <table>
         <caption>A small NixOS configuration, <code>nix eval --raw &hellip;toplevel.drvPath</code> after an edit.</caption>
         <tbody>
           <tr><th scope="row">plain <code>nix</code></th><td>3.7 s</td></tr>
-          <tr><th scope="row">penix's <code>nix</code>, <code>nixpkgs.lib.nixosSystem</code></th><td>1.8 s</td></tr>
-          <tr><th scope="row">penix's <code>nix</code>, <code>penix.lib.nixosSystem</code></th><td class="us">0.8 s</td></tr>
+          <tr><th scope="row">pnix's <code>nix</code>, <code>nixpkgs.lib.nixosSystem</code></th><td>1.8 s</td></tr>
+          <tr><th scope="row">pnix's <code>nix</code>, <code>pnix.lib.nixosSystem</code></th><td class="us">0.8 s</td></tr>
         </tbody>
       </table>
     </section>
@@ -160,9 +160,9 @@ nix build .#your-package</code></pre>
       <h2 id="services">Evaluators for services and CI</h2>
       <p>A command run by a CI job or a oneshot service starts an evaluator that dies with the job, so the next job starts cold. <code>nixosModules.evaluator</code> gives the users you list a socket-activated evaluator that stays warm between jobs.</p>
 <pre><code>{
-  imports = [ penix.nixosModules.evaluator ];
+  imports = [ pnix.nixosModules.evaluator ];
 
-  services.penix-evald = {
+  services.pnix-evald = {
     enable = true;
     users.root = { };
     users.ci-runner = {
@@ -171,32 +171,32 @@ nix build .#your-package</code></pre>
     };
   };
 }</code></pre>
-      <p>Each user's evaluator listens on <code>/run/penix-evald/&lt;user&gt;.sock</code>, which penix's <code>nix</code> tries before starting its own. An evaluator must get the same Nix settings as the commands that call it, as the runner above does through <code>NIX_USER_CONF_FILES</code>.</p>
+      <p>Each user's evaluator listens on <code>/run/pnix-evald/&lt;user&gt;.sock</code>, which pnix's <code>nix</code> tries before starting its own. An evaluator must get the same Nix settings as the commands that call it, as the runner above does through <code>NIX_USER_CONF_FILES</code>.</p>
       <table>
         <thead><tr><th scope="col">option</th><th scope="col">default</th></tr></thead>
         <tbody>
-          <tr><th scope="row"><code>services.penix-evald.users</code></th><td><code>{ root = { }; }</code></td></tr>
-          <tr><th scope="row"><code>services.penix-evald.idleExit</code></th><td><code>120</code></td></tr>
-          <tr><th scope="row"><code>services.penix-evald.maxResidentMiB</code></th><td><code>null</code></td></tr>
-          <tr><th scope="row"><code>services.penix-evald.memoryMax</code></th><td><code>"6G"</code></td></tr>
+          <tr><th scope="row"><code>services.pnix-evald.users</code></th><td><code>{ root = { }; }</code></td></tr>
+          <tr><th scope="row"><code>services.pnix-evald.idleExit</code></th><td><code>120</code></td></tr>
+          <tr><th scope="row"><code>services.pnix-evald.maxResidentMiB</code></th><td><code>null</code></td></tr>
+          <tr><th scope="row"><code>services.pnix-evald.memoryMax</code></th><td><code>"6G"</code></td></tr>
         </tbody>
       </table>
-      <p>An evaluator exits after <code>idleExit</code> seconds without a request, and systemd starts it again on the next one. Its answers live in <code>/var/cache/penix-evald-&lt;user&gt;</code>, so a fresh evaluator still reuses them. One whose resident size passes <code>maxResidentMiB</code> exits once it has answered, and with <code>null</code> that is an eighth of the machine's memory, between 1 and 4&nbsp;GiB. <code>memoryMax</code> is the hard limit for a single evaluation that grows past it. Each user's entry takes <code>environment</code> and <code>serviceConfig</code> for its unit.</p>
+      <p>An evaluator exits after <code>idleExit</code> seconds without a request, and systemd starts it again on the next one. Its answers live in <code>/var/cache/pnix-evald-&lt;user&gt;</code>, so a fresh evaluator still reuses them. One whose resident size passes <code>maxResidentMiB</code> exits once it has answered, and with <code>null</code> that is an eighth of the machine's memory, between 1 and 4&nbsp;GiB. <code>memoryMax</code> is the hard limit for a single evaluation that grows past it. Each user's entry takes <code>environment</code> and <code>serviceConfig</code> for its unit.</p>
     </section>
 
     <section aria-labelledby="switches">
       <h2 id="switches">Faster switches</h2>
       <h3>Parallel evaluation by default</h3>
-      <p>Determinate's evaluator can use several threads, but its <code>eval-cores</code> setting defaults to 1. In penix it defaults to 0, all cores, for every <code>nix</code> command, not only those the evaluator answers. A full evaluation of a nix-darwin configuration with home-manager took 9.9&nbsp;s on one core and 6.2&nbsp;s on ten. Set <code>eval-cores = 1</code> to go back.</p>
+      <p>Determinate's evaluator can use several threads, but its <code>eval-cores</code> setting defaults to 1. In pnix it defaults to 0, all cores, for every <code>nix</code> command, not only those the evaluator answers. A full evaluation of a nix-darwin configuration with home-manager took 9.9&nbsp;s on one core and 6.2&nbsp;s on ten. Set <code>eval-cores = 1</code> to go back.</p>
       <h3>nixosModules.fast</h3>
       <p>This module works on any NixOS machine and makes two changes.</p>
-      <p>NixOS builds its <code>system-units</code>, <code>user-units</code> and <code>initrd-units</code> trees with a shell script that starts a process for every symlink, which cost 1.25&nbsp;s of CPU for 423 units. <code>nixosModules.fast</code> builds them with <code>penix-units</code>, one Rust process. The <code>penixos-units-equivalence</code> check builds all three trees both ways and requires them to be identical, and the derivations are built locally, so nothing is lost from the binary cache.</p>
-      <p>The module also applies a patched <code>switch-to-configuration</code> that leaves each user's systemd manager alone when nothing it runs from the system changed. It compares user units and generators, the user manager's configuration, user tmpfiles rules and systemd itself, by content. A user whose previous switch did not finish still switches. Reloading every logged-in user's manager cost about 500&nbsp;ms per user on every switch, no-ops included. <code>penixos.skipUnchangedUserSwitch = false</code> turns this off.</p>
+      <p>NixOS builds its <code>system-units</code>, <code>user-units</code> and <code>initrd-units</code> trees with a shell script that starts a process for every symlink, which cost 1.25&nbsp;s of CPU for 423 units. <code>nixosModules.fast</code> builds them with <code>pnix-units</code>, one Rust process. The <code>pnixos-units-equivalence</code> check builds all three trees both ways and requires them to be identical, and the derivations are built locally, so nothing is lost from the binary cache.</p>
+      <p>The module also applies a patched <code>switch-to-configuration</code> that leaves each user's systemd manager alone when nothing it runs from the system changed. It compares user units and generators, the user manager's configuration, user tmpfiles rules and systemd itself, by content. A user whose previous switch did not finish still switches. Reloading every logged-in user's manager cost about 500&nbsp;ms per user on every switch, no-ops included. <code>pnixos.skipUnchangedUserSwitch = false</code> turns this off.</p>
       <h3>nix-darwin activation</h3>
-      <p><code>darwinModules.fast</code> puts shell functions in front of three commands nix-darwin's activation runs on every switch, <code>id -u</code>, <code>dscl . -create</code> and <code>defaults write</code>, and runs each only when it would change something. Settings changed by hand are still reset by the next switch. Under <code>sudo</code>, penix's <code>nix</code> resolves flake builds as the invoking user, against that user's warm evaluator.</p>
+      <p><code>darwinModules.fast</code> puts shell functions in front of three commands nix-darwin's activation runs on every switch, <code>id -u</code>, <code>dscl . -create</code> and <code>defaults write</code>, and runs each only when it would change something. Settings changed by hand are still reset by the next switch. Under <code>sudo</code>, pnix's <code>nix</code> resolves flake builds as the invoking user, against that user's warm evaluator.</p>
       <table>
         <caption>A nix-darwin configuration with home-manager.</caption>
-        <thead><tr><th scope="col"></th><th scope="col">before</th><th scope="col">penix</th></tr></thead>
+        <thead><tr><th scope="col"></th><th scope="col">before</th><th scope="col">pnix</th></tr></thead>
         <tbody>
           <tr><th scope="row">empty <code>sudo darwin-rebuild switch</code></th><td>6.4 s</td><td class="us">3.3 s</td></tr>
           <tr><th scope="row"><code>darwin-rebuild</code>'s build after a real edit, against upstream Nix 2.34.9</th><td>22.3 s</td><td class="us">7.5 s</td></tr>
@@ -206,37 +206,37 @@ nix build .#your-package</code></pre>
 
     <section aria-labelledby="cache">
       <h2 id="cache">The binary cache</h2>
-      <p>Nix discovers a derivation's inputs only after the binary cache has answered about the derivation itself, so it asks one dependency level at a time, and each question to cache.nixos.org took 300 to 470&nbsp;ms from a test VM. Before it works out what is missing and before it builds, penix walks the derivations from the targets down, stops where outputs are already valid, and asks every substituter about all the missing outputs at once, up to 1024 outputs and 32 requests in parallel. The answers, including "not there", land in the caches Nix already consults, and the rest of Nix runs unchanged.</p>
+      <p>Nix discovers a derivation's inputs only after the binary cache has answered about the derivation itself, so it asks one dependency level at a time, and each question to cache.nixos.org took 300 to 470&nbsp;ms from a test VM. Before it works out what is missing and before it builds, pnix walks the derivations from the targets down, stops where outputs are already valid, and asks every substituter about all the missing outputs at once, up to 1024 outputs and 32 requests in parallel. The answers, including "not there", land in the caches Nix already consults, and the rest of Nix runs unchanged.</p>
       <table>
         <caption>A chain of six derivations that each write one file, through the daemon.</caption>
         <tbody>
           <tr><th scope="row">Determinate's daemon</th><td>1.48&ndash;1.66 s</td></tr>
-          <tr><th scope="row">penix's daemon</th><td class="us">0.59&ndash;0.62 s</td></tr>
+          <tr><th scope="row">pnix's daemon</th><td class="us">0.59&ndash;0.62 s</td></tr>
           <tr><th scope="row">either, with no substituters</th><td>0.20 s</td></tr>
         </tbody>
       </table>
-      <p>To serve penix's own packages, <code>nix run .#cache-push -- DIRECTORY [INSTALLABLE...]</code> signs paths with the key in <code>~/.config/penix/cache-key.secret</code> and writes a static binary cache that any web server can serve. With no installables it pushes <code>penix</code>, <code>penix-evald</code> and <code>penix-nix</code> for the current system.</p>
+      <p>To serve pnix's own packages, <code>nix run .#cache-push -- DIRECTORY [INSTALLABLE...]</code> signs paths with the key in <code>~/.config/pnix/cache-key.secret</code> and writes a static binary cache that any web server can serve. With no installables it pushes <code>pnix</code>, <code>pnix-evald</code> and <code>pnix-nix</code> for the current system.</p>
     </section>
 
-    <section aria-labelledby="penixos">
-      <h2 id="penixos">PenixOS</h2>
-      <p>PenixOS is a minimal NixOS built on penix. It boots into Hyprland, logged in as a single user. <code>/etc/penixos</code> is the git repository that holds the flake the system is rebuilt from.</p>
-<pre><code>nixosConfigurations.box = penix.lib.penixos.nixosSystem {
+    <section aria-labelledby="pnixos">
+      <h2 id="pnixos">PnixOS</h2>
+      <p>PnixOS is a minimal NixOS built on pnix. It boots into Hyprland, logged in as a single user. <code>/etc/pnixos</code> is the git repository that holds the flake the system is rebuilt from.</p>
+<pre><code>nixosConfigurations.box = pnix.lib.pnixos.nixosSystem {
   system = "x86_64-linux";
   modules = [ ./hardware-configuration.nix ./host.nix ];
 };</code></pre>
-      <p><code>lib.penixos.nixosSystem { system, modules, unfree ? [ ] }</code> uses penix's Nix and a read-only package set shared with the evaluator, which allows the unfree packages you name in <code>unfree</code>. It imports <code>nixosModules.penixos</code>.</p>
+      <p><code>lib.pnixos.nixosSystem { system, modules, unfree ? [ ] }</code> uses pnix's Nix and a read-only package set shared with the evaluator, which allows the unfree packages you name in <code>unfree</code>. It imports <code>nixosModules.pnixos</code>.</p>
 
       <h3>Modules</h3>
       <table>
         <tbody>
-          <tr><th scope="row"><code>penixos</code></th><td>The slim, fast, desktop and cache modules together.</td></tr>
-          <tr><th scope="row"><code>penixos-slim</code></th><td>Turns off documentation and the NixOS manual, default fonts, speech-dispatcher, containers, the installer tools, command-not-found, the default packages and channels.</td></tr>
-          <tr><th scope="row"><code>penixos-fast</code></th><td><code>nixosModules.fast</code>, plus the <code>/etc</code> overlay, userborn, <code>nixos-init</code>, nftables, a boot menu timeout of 0 and no <code>NetworkManager-wait-online</code>.</td></tr>
-          <tr><th scope="row"><code>penixos-desktop</code></th><td>Hyprland started by greetd for the desktop user, PipeWire, NetworkManager and the terminal.</td></tr>
-          <tr><th scope="row"><code>penixos-cache</code></th><td>Trusts penix's binary cache, <code>https://cache.penix.dev</code>, so penix's Nix is downloaded rather than compiled.</td></tr>
-          <tr><th scope="row"><code>penixos-image</code></th><td>A GPT disk image with systemd-boot and a unified kernel image, whose root partition grows to fill the disk on first boot.</td></tr>
-          <tr><th scope="row"><code>penixos-installer</code></th><td>A minimal ISO that carries the image and <code>penixos-install</code>.</td></tr>
+          <tr><th scope="row"><code>pnixos</code></th><td>The slim, fast, desktop and cache modules together.</td></tr>
+          <tr><th scope="row"><code>pnixos-slim</code></th><td>Turns off documentation and the NixOS manual, default fonts, speech-dispatcher, containers, the installer tools, command-not-found, the default packages and channels.</td></tr>
+          <tr><th scope="row"><code>pnixos-fast</code></th><td><code>nixosModules.fast</code>, plus the <code>/etc</code> overlay, userborn, <code>nixos-init</code>, nftables, a boot menu timeout of 0 and no <code>NetworkManager-wait-online</code>.</td></tr>
+          <tr><th scope="row"><code>pnixos-desktop</code></th><td>Hyprland started by greetd for the desktop user, PipeWire, NetworkManager and the terminal.</td></tr>
+          <tr><th scope="row"><code>pnixos-cache</code></th><td>Trusts pnix's binary cache, <code>https://cache.pnix.dev</code>, so pnix's Nix is downloaded rather than compiled.</td></tr>
+          <tr><th scope="row"><code>pnixos-image</code></th><td>A GPT disk image with systemd-boot and a unified kernel image, whose root partition grows to fill the disk on first boot.</td></tr>
+          <tr><th scope="row"><code>pnixos-installer</code></th><td>A minimal ISO that carries the image and <code>pnixos-install</code>.</td></tr>
         </tbody>
       </table>
 
@@ -244,17 +244,17 @@ nix build .#your-package</code></pre>
       <table>
         <thead><tr><th scope="col">option</th><th scope="col">default</th></tr></thead>
         <tbody>
-          <tr><th scope="row"><code>penixos.user</code></th><td><code>"penix"</code></td></tr>
-          <tr><th scope="row"><code>penixos.terminal</code></th><td><code>pkgs.foot</code></td></tr>
-          <tr><th scope="row"><code>penixos.image.configDirectory</code></th><td><code>"/etc/penixos"</code></td></tr>
-          <tr><th scope="row"><code>penixos.compiledUnits</code></th><td><code>true</code></td></tr>
-          <tr><th scope="row"><code>penixos.skipUnchangedUserSwitch</code></th><td><code>true</code></td></tr>
-          <tr><th scope="row"><code>penixos.cache.url</code></th><td><code>"https://cache.penix.dev"</code></td></tr>
+          <tr><th scope="row"><code>pnixos.user</code></th><td><code>"pnix"</code></td></tr>
+          <tr><th scope="row"><code>pnixos.terminal</code></th><td><code>pkgs.foot</code></td></tr>
+          <tr><th scope="row"><code>pnixos.image.configDirectory</code></th><td><code>"/etc/pnixos"</code></td></tr>
+          <tr><th scope="row"><code>pnixos.compiledUnits</code></th><td><code>true</code></td></tr>
+          <tr><th scope="row"><code>pnixos.skipUnchangedUserSwitch</code></th><td><code>true</code></td></tr>
+          <tr><th scope="row"><code>pnixos.cache.url</code></th><td><code>"https://cache.pnix.dev"</code></td></tr>
         </tbody>
       </table>
 
       <h3>Rebuilding</h3>
-<pre><code>usage: penixos-rebuild &lt;action&gt; [--flake REF] [--host NAME]
+<pre><code>usage: pnixos-rebuild &lt;action&gt; [--flake REF] [--host NAME]
 
   switch        build, make it the boot default and activate it now
   boot          build and make it the boot default
@@ -262,23 +262,23 @@ nix build .#your-package</code></pre>
   build         build only and print the system path
   dry-activate  build and show what activating it would change
   rollback      switch to the previous system generation</code></pre>
-      <p>The flake defaults to <code>/etc/penixos</code> and the host to the machine's hostname. Evaluation goes through <code>penix-evald</code>, falling back to plain <code>nix</code> when it can't be reached, and the time of each phase is printed. Run as root on a configuration directory someone else owns, evaluation runs as its owner, and only building and activating run as root.</p>
+      <p>The flake defaults to <code>/etc/pnixos</code> and the host to the machine's hostname. Evaluation goes through <code>pnix-evald</code>, falling back to plain <code>nix</code> when it can't be reached, and the time of each phase is printed. Run as root on a configuration directory someone else owns, evaluation runs as its owner, and only building and activating run as root.</p>
 
       <h3>Installing</h3>
-<pre><code>nix build github:penixos/penix#penixos-installer</code></pre>
-      <p>On an x86_64 or aarch64 Linux machine this builds the installer ISO. Boot it and run <code>penixos-install [--disk DEVICE] [--yes] [--poweroff]</code>, which writes the image to the disk and moves the backup GPT to its end, so nothing is evaluated or copied at install time. On first boot the system seeds <code>/etc/penixos</code> with its flake, owned by the desktop user. Building the image needs several gigabytes of scratch space, so a very small builder can't do it.</p>
+<pre><code>nix build github:pnixos/pnix#pnixos-installer</code></pre>
+      <p>On an x86_64 or aarch64 Linux machine this builds the installer ISO. Boot it and run <code>pnixos-install [--disk DEVICE] [--yes] [--poweroff]</code>, which writes the image to the disk and moves the backup GPT to its end, so nothing is evaluated or copied at install time. On first boot the system seeds <code>/etc/pnixos</code> with its flake, owned by the desktop user. Building the image needs several gigabytes of scratch space, so a very small builder can't do it.</p>
 
     </section>
 
     <section aria-labelledby="checks">
       <h2 id="checks">The oracle and benchmarks</h2>
-      <p>Every change has to pass two checks, which run a reference Nix (nixpkgs' <code>nixVersions.latest</code> by default) and a candidate (this repository's Nix) side by side. Both take <code>--nixpkgs</code>, <code>--reference</code>, <code>--candidate</code> (a Nix <code>bin</code> directory) and <code>--out</code>, which defaults to <code>penix-harness-out/</code>.</p>
+      <p>Every change has to pass two checks, which run a reference Nix (nixpkgs' <code>nixVersions.latest</code> by default) and a candidate (this repository's Nix) side by side. Both take <code>--nixpkgs</code>, <code>--reference</code>, <code>--candidate</code> (a Nix <code>bin</code> directory) and <code>--out</code>, which defaults to <code>pnix-harness-out/</code>.</p>
       <h3>The oracle</h3>
 <pre><code>nix run .#oracle            # the first two chunks of each system, a few minutes
 nix run .#oracle -- --full  # all of nixpkgs, about 35 minutes on 10 cores</code></pre>
       <p>The oracle drives nixpkgs' own CI walker, so it evaluates the attribute set nixpkgs CI keeps evaluable. Each implementation evaluates every chunk against <code>dummy://</code>, which computes <code>.drv</code> and output paths without writing to a store, and the oracle compares every attribute's <code>drvPath</code> and outputs, the pre-evaluation result, and the toplevel of three NixOS systems: a minimal one, a Hyprland desktop with Claude Code, and the minimal installer ISO. <code>--jobs</code> defaults to one evaluation per 6&nbsp;GiB of memory. The report goes to <code>oracle-report.json</code>, and the exit status is 0 only if everything compared is identical and nothing failed.</p>
       <table>
-        <caption>The last full run, against <code>nixVersions.latest</code> on the nixpkgs penix pins.</caption>
+        <caption>The last full run, against <code>nixVersions.latest</code> on the nixpkgs pnix pins.</caption>
         <thead><tr><th scope="col">system</th><th scope="col">packages</th><th scope="col">mismatches</th><th scope="col">CPU</th></tr></thead>
         <tbody>
           <tr><th scope="row">x86_64-linux</th><td>80,082</td><td class="us">0</td><td>440 &rarr; 343 s</td></tr>
@@ -308,18 +308,18 @@ nix run .#bench -- --full    # more runs, larger inputs and nix search</code></p
 
     <section aria-labelledby="source">
       <h2 id="source">Building from source</h2>
-<pre><code>git clone https://github.com/penixos/penix
-cd penix
-nix build .#penix         # penix's Nix, bin/nix through the evaluator
-nix build .#nix           # penix's Nix without the front end
+<pre><code>git clone https://github.com/pnixos/pnix
+cd pnix
+nix build .#pnix         # pnix's Nix, bin/nix through the evaluator
+nix build .#nix           # pnix's Nix without the front end
 nix flake check           # build, test, lint and format checks</code></pre>
-      <p>penix carries no copy of Nix. Determinate's nix-src is a pinned flake input, and penix's changes are patch files in <code>nix/patches/</code>, so updating Nix means bumping <code>nix-src</code> in <code>flake.lock</code>, and a patch that no longer applies fails the build. The new components, <code>penix-evald</code>, <code>penix-nix</code>, <code>penix-units</code> and the harness, are written in Rust.</p>
+      <p>pnix carries no copy of Nix. Determinate's nix-src is a pinned flake input, and pnix's changes are patch files in <code>nix/patches/</code>, so updating Nix means bumping <code>nix-src</code> in <code>flake.lock</code>, and a patch that no longer applies fails the build. The new components, <code>pnix-evald</code>, <code>pnix-nix</code>, <code>pnix-units</code> and the harness, are written in Rust.</p>
       <table>
         <caption>The patches.</caption>
         <tbody>
-          <tr><th scope="row"><code>penix-share-primop</code></th><td><code>builtins.penixShare</code>, which keeps a value per key for the evaluator's lifetime</td></tr>
+          <tr><th scope="row"><code>pnix-share-primop</code></th><td><code>builtins.pnixShare</code>, which keeps a value per key for the evaluator's lifetime</td></tr>
           <tr><th scope="row"><code>share-unchanged-flake-inputs</code></th><td>evaluates an unchanged flake input once</td></tr>
-          <tr><th scope="row"><code>penix-identity-primop</code></th><td><code>builtins.penixIdentity</code>, which names overlays from shared inputs</td></tr>
+          <tr><th scope="row"><code>pnix-identity-primop</code></th><td><code>builtins.pnixIdentity</code>, which names overlays from shared inputs</td></tr>
           <tr><th scope="row"><code>reuse-unchanged-answers</code></th><td>records the reads behind an answer and replays them against the next revision</td></tr>
           <tr><th scope="row"><code>locked-flake-fingerprint-c-api</code></th><td>exposes the locked flake fingerprint the eval cache uses</td></tr>
           <tr><th scope="row"><code>parallel-eval-by-default</code></th><td>makes <code>eval-cores</code> default to all cores</td></tr>
@@ -327,16 +327,16 @@ nix flake check           # build, test, lint and format checks</code></pre>
           <tr><th scope="row"><code>fingerprint-locked-path-inputs</code></th><td>fingerprints locked <code>path:</code> inputs by their NAR hash instead of hashing the tree again</td></tr>
         </tbody>
       </table>
-      <p>The reasoning behind each decision, and how every number on this page was measured, is in the repository's <a href="https://github.com/penixos/penix/tree/main/doc"><code>doc/</code></a> directory.</p>
+      <p>The reasoning behind each decision, and how every number on this page was measured, is in the repository's <a href="https://github.com/pnixos/pnix/tree/main/doc"><code>doc/</code></a> directory.</p>
     </section>
   </main>
 </div>
 
 <footer data-calm>
-  <p>penix is free software under the LGPL 2.1 or later, built on Determinate Systems' nix-src. It is not affiliated with Determinate Systems or the NixOS Foundation.</p>
+  <p>pnix is free software under the LGPL 2.1 or later, built on Determinate Systems' nix-src. It is not affiliated with Determinate Systems or the NixOS Foundation.</p>
   <nav aria-label="Footer">
     <a href="../">home</a>
-    <a href="https://github.com/penixos/penix">source</a>
+    <a href="https://github.com/pnixos/pnix">source</a>
   </nav>
 </footer>
 </body>

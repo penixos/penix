@@ -61,35 +61,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "521739c6d2bac4aa25192232afe6841231376b2b26d4d9fae5ecf8ca5772e441"
 
 [[package]]
-name = "penix-darwin"
-version = "0.1.0"
-dependencies = [
- "plist",
-]
-
-[[package]]
-name = "penix-evald"
-version = "0.1.0"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "penix-harness"
-version = "0.1.0"
-dependencies = [
- "libc",
- "serde_json",
-]
-
-[[package]]
-name = "penix-nix"
-version = "0.1.0"
-dependencies = [
- "libc",
-]
-
-[[package]]
 name = "plist"
 version = "1.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -100,6 +71,35 @@ dependencies = [
  "quick-xml",
  "serde",
  "time",
+]
+
+[[package]]
+name = "pnix-darwin"
+version = "0.1.0"
+dependencies = [
+ "plist",
+]
+
+[[package]]
+name = "pnix-evald"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "pnix-harness"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+]
+
+[[package]]
+name = "pnix-nix"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

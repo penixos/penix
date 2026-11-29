@@ -6,12 +6,12 @@ fixture is a Hyprland and Claude Code desktop NixOS system. "Upstream" is
 this fork's base before the changes.
 
 None of the changes touches the evaluator, the derivation format or the
-daemon protocol. Every `.drv` is identical, and a penix client works
+daemon protocol. Every `.drv` is identical, and a pnix client works
 against an upstream daemon.
 
 ## Shipped
 
-> **Superseded on the Determinate base.** penix moved onto
+> **Superseded on the Determinate base.** pnix moved onto
 > DeterminateSystems/nix-src. Its asynchronous path writer already batches
 > derivation and `toFile` writes off the evaluation thread (store overhead
 > about 0.16 s on the desktop, against 0.35 s with the changes below), so the

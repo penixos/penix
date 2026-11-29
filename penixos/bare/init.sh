@@ -43,6 +43,8 @@ session)
   chown $user:users /run/user/$uid /home/$user
   chmod 700 /run/user/$uid
   cd /home/$user
+  # The session's log goes to a file, so no text lands on the screen before Hyprland draws.
+  exec >/run/user/$uid/session.log 2>&1
   exec env -i HOME=/home/$user USER=$user LOGNAME=$user TERM=linux \
     @setpriv@ --reuid=$user --regid=users --init-groups \
     @bash@/bin/bash -lc "exec "@command@

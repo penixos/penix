@@ -511,7 +511,17 @@ in
     firmware
     pkgs.wireless-regdb
   ];
-  cmdline = "console=ttyS0,115200 console=ttyAMA0,115200 console=tty1 quiet";
+  # The last console is /dev/console, where userspace's boot text goes: the
+  # serial port, not the screen. loglevel=3 keeps kernel warnings off the screen too.
+  # Only an existing serial port works here: with a missing one last, the kernel falls back to the screen.
+  cmdline = "console=tty1 console=${
+    if pkgs.stdenv.hostPlatform.isx86 then "ttyS0" else "ttyAMA0"
+  },115200 quiet loglevel=3 vt.global_cursor_default=0";
+  splash = {
+    svg = ../../site/favicon.svg;
+    size = 216;
+    background = "08090b";
+  };
   timeZone = "UTC";
 
   packages =

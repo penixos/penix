@@ -13,9 +13,10 @@ mount -t devtmpfs dev /dev
 mark() { echo "penix: $*" >/dev/kmsg; }
 mark stage 1
 
+# On the screen: /dev/console is the serial port, which keeps boot text off it.
 fail() {
-  echo "penix stage 1: $*" >/dev/console
-  exec sh </dev/console >/dev/console 2>&1
+  echo "penix stage 1: $*" >/dev/tty1
+  exec sh </dev/tty1 >/dev/tty1 2>&1
 }
 
 # The device of the partition with this GPT name, if any.

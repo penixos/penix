@@ -80,7 +80,20 @@ penixos
     }
   );
 
-  apps = forAllSystems (system: tools.${system}.apps);
+  apps = forAllSystems (
+    system:
+    tools.${system}.apps
+    // lib.optionalAttrs (system == "x86_64-linux") {
+      # nix run .#vm [-- --fresh]: build bare PenixOS here and boot it in QEMU (the host's).
+      vm = {
+        type = "app";
+        program = "${pkgsFor.${system}.writeShellScript "penixos-vm" ''
+          exec ${pkgsFor.${system}.runtimeShell} ${../penixos/vm.sh} "$@" ${(penixos.lib.penixos.bare system).image}
+        ''}";
+        meta.description = "Build bare PenixOS and boot it in a QEMU/KVM window";
+      };
+    }
+  );
 
   checks = forAllSystems (
     system:

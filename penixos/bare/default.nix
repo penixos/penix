@@ -134,6 +134,7 @@ let
       export FONTCONFIG_FILE=/etc/fonts/fonts.conf
       export LANG=C.UTF-8
       export XDG_DATA_DIRS=/run/current-system/sw/share
+      export XCURSOR_PATH=/run/current-system/sw/share/icons
       export XDG_RUNTIME_DIR=/run/user/$(id -u)
       export LIBSEAT_BACKEND=seatd
     '';
@@ -276,8 +277,24 @@ let
 
   efiArch = pkgs.stdenv.hostPlatform.efiArch;
 
+  # The boot splash: the UEFI stub draws it before the kernel starts, and the
+  # kernel leaves it up (deferred console takeover) until Hyprland draws.
+  splash =
+    pkgs.runCommand "penixos-splash.bmp"
+      {
+        nativeBuildInputs = [
+          pkgs.librsvg
+          pkgs.imagemagick
+        ];
+      }
+      ''
+        rsvg-convert -w ${toString config.splash.size} -h ${toString config.splash.size} ${config.splash.svg} -o logo.png
+        magick logo.png -background '#${config.splash.background}' -flatten -type TrueColor BMP3:$out
+      '';
+
   uki = pkgs.runCommand "penixos.efi" { nativeBuildInputs = [ pkgs.systemdUkify ]; } ''
     ukify build \
+      --splash=${splash} \
       --stub=${pkgs.systemdUkify}/lib/systemd/boot/efi/linux${efiArch}.efi.stub \
       --linux=${kernel}/${kernel.target} \
       --initrd=${initrd}/initrd \

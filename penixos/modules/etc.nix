@@ -49,8 +49,9 @@ let
       preferLocalBuild = true;
       allowSubstitutes = false;
     }
-    // {
+    // rec {
       targets = map (x: x.target) entries;
+      passthru = { inherit targets; };
     };
 in
 {

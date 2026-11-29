@@ -136,7 +136,10 @@ let
               modules = [
                 nixosModules.image
                 hostModule
-                { penixos.compiledUnits = compiled; }
+                {
+                  penixos.compiledUnits = compiled;
+                  penixos.compiledEtc = compiled;
+                }
               ];
             })
             config
@@ -146,6 +149,7 @@ let
           config.environment.etc."systemd/system".source
           config.environment.etc."systemd/user".source
           config.boot.initrd.systemd.contents."/etc/systemd/system".source
+          config.system.build.etc
         ];
     in
     {

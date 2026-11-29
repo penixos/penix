@@ -7,7 +7,10 @@ let
   });
 in
 {
-  imports = [ ./units.nix ];
+  imports = [
+    ./units.nix
+    ./etc.nix
+  ];
 
   system.activatableSystemBuilderCommands = lib.mkAfter ''
     ln -sfn ${lib.getExe switchToConfiguration} $out/bin/.switch-to-configuration-wrapped

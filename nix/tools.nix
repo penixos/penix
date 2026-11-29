@@ -157,7 +157,7 @@ in
     rust-fmt = pkgs.runCommand "penix-rust-fmt" { nativeBuildInputs = [ pkgs.rustfmt ]; } ''
       cd ${import ../src/rust-workspace.nix { inherit lib; }}
       rustfmt --check --edition 2024 src/penix-harness/src/main.rs src/penix-evald/src/main.rs src/penix-evald/src/bin/penixos-rebuild.rs src/penix-nix/src/main.rs src/penix-darwin/src/main.rs
-      rustfmt --check --edition 2024 ${../src/penix-units/main.rs}
+      rustfmt --check --edition 2024 ${../src/penix-units/main.rs} ${../src/penix-etc/main.rs}
       touch $out
     '';
     penix-units-clippy =
@@ -170,6 +170,7 @@ in
         }
         ''
           clippy-driver --edition 2024 --deny warnings --emit=metadata --out-dir $TMPDIR ${../src/penix-units/main.rs}
+          clippy-driver --edition 2024 --deny warnings --emit=metadata --out-dir $TMPDIR ${../src/penix-etc/main.rs}
           touch $out
         '';
     nix-fmt =

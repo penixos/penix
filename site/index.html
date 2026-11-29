@@ -61,7 +61,7 @@
     <div class="text" data-calm>
       <p class="kicker">01 &middot; the evaluator</p>
       <h2 id="evaluator">Your package set stays evaluated between commands.</h2>
-      <p>Plain Nix starts every command from nothing: it parses nixpkgs, evaluates the package set and throws the result away when it exits. penix's <code>nix</code> hands builds and evaluations to <code>penix-evald</code>, a resident evaluator that keeps unchanged flake inputs and package sets in memory, so after an edit it evaluates your configuration again without evaluating nixpkgs again.</p>
+      <p>Plain Nix starts every command from nothing: it parses nixpkgs, evaluates the package set and throws the result away when it exits. penix's <code>nix</code> hands builds and evaluations to <code>penix-evald</code>, a resident evaluator that keeps unchanged flake inputs and package sets in memory and its answers on disk, so after an edit it usually evaluates your configuration again without evaluating nixpkgs again.</p>
       <table class="numbers">
         <thead><tr><th scope="col">after an edit</th><th scope="col">nix</th><th scope="col">penix</th></tr></thead>
         <tbody>

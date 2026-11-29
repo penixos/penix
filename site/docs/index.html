@@ -65,7 +65,7 @@
       <h3>Try it in a shell</h3>
 <pre><code>nix shell github:penixos/penix
 nix build .#your-package</code></pre>
-      <p><code>nix shell</code> puts penix's <code>nix</code> first on your <code>PATH</code> for that shell. Inside a flake, <code>nix build</code>, <code>nix eval</code>, <code>nix develop</code>, <code>nix shell</code> and <code>nix run</code> then go through the resident evaluator, which starts on first use and exits after 30 minutes without a request.</p>
+      <p><code>nix shell</code> puts penix's <code>nix</code> first on your <code>PATH</code> for that shell. Inside a flake, <code>nix build</code>, <code>nix eval</code>, <code>nix develop</code>, <code>nix shell</code> and <code>nix run</code> then go through the resident evaluator, which starts on first use and exits after 5 minutes without a request. Its answers are kept on disk, so a fresh evaluator still reuses them.</p>
       <p class="aside">There is no binary cache for penix yet, so the first run builds Nix from source, which takes a while.</p>
 
       <h3>On NixOS</h3>
@@ -100,12 +100,13 @@ nix build .#your-package</code></pre>
       <p>penix's <code>nix</code> (<code>packages.penix</code>, also <code>packages.default</code>) is Nix's own package with one change: <code>bin/nix</code> is <code>penix-nix</code>, a small front end. Every other tool, such as <code>nix-daemon</code>, <code>nix-build</code> or <code>nix-store</code>, is the real binary.</p>
       <p>The front end handles these commands itself when their installables are flake attributes (<code>ref#attr</code>, <code>.</code> or nothing):</p>
       <ul>
-        <li><code>nix build</code>, <code>nix eval --raw</code> and <code>nix eval --json</code>;</li>
-        <li><code>nix shell</code> with any number of installables, and <code>nix develop</code> with one or none;</li>
+        <li><code>nix build</code>, <code>nix path-info</code> and <code>nix log</code>;</li>
+        <li><code>nix eval --raw</code> and <code>nix eval --json</code>, and plain <code>nix eval</code>, with or without <code>--apply</code>, when the value is a boolean, an integer, null or a string;</li>
+        <li><code>nix shell</code> with any number of installables, and <code>nix develop</code> and <code>nix print-dev-env</code> with one or none, which covers nix-direnv's <code>use flake</code>;</li>
         <li><code>nix run</code>, which builds the program's context with the real <code>nix build</code> and then runs it as <code>nix run</code> would.</li>
       </ul>
       <p>For those it asks <code>penix-evald</code> to resolve the installables exactly as Nix does, then runs the real <code>nix</code> on the resulting derivations with your remaining flags. It accepts the flags that cannot change evaluation, such as <code>--no-link</code>, <code>-o</code>, <code>--print-out-paths</code>, <code>--json</code>, <code>-L</code>, <code>-k</code>, <code>-j</code>, <code>--rebuild</code>, <code>--dry-run</code> and <code>--show-trace</code>, plus <code>--override-input</code> and <code>--option</code> for settings that only shape fetching and building.</p>
-      <p>Everything else runs the real <code>nix</code> with your original arguments, and so does any case the evaluator declines: an error, a lock file that needs updating, a changed <code>nix.conf</code>, an attribute that is not a derivation, an input that cannot be locked such as a dirty <code>git+file</code> input, or a flake with its own <code>schemas</code> output or a <code>nixConfig</code>. Errors and edge cases are therefore Nix's own.</p>
+      <p>Everything else, <code>nix flake check</code> included, runs the real <code>nix</code> with your original arguments, and so does any case the evaluator declines: an error, a lock file that needs updating, a changed <code>nix.conf</code>, an attribute that is not a derivation, an input that cannot be locked such as a dirty <code>git+file</code> input, or a flake with its own <code>schemas</code> output or a <code>nixConfig</code>. Errors and edge cases are therefore Nix's own.</p>
 
       <h3>What the evaluator keeps</h3>
       <ul>
@@ -114,6 +115,7 @@ nix build .#your-package</code></pre>
         <li><strong>Answers about an unchanged flake</strong>, keyed by the locked flake's fingerprint, the same key Nix's evaluation cache uses.</li>
         <li><strong>Answers across revisions.</strong> While it evaluates, the evaluator records every read it makes from local sources (each file's content hash, each <code>lstat</code>, directory listing and symlink target) and any use of a source's whole store path or its metadata. For a new revision it replays those reads against the new tree and reuses the answer when they all match.</li>
       </ul>
+      <p>Answers and the records behind them are a few kilobytes each, and they are kept on disk per user and settings fingerprint, in <code>PENIX_EVALD_CACHE</code> or else <code>~/.cache/penix/evald</code>, so any evaluator can answer from them. The evaluation state itself is large, so an evaluator exits after answering once its resident size passes <code>PENIX_EVALD_MAX_RESIDENT_MIB</code>, which defaults to an eighth of the machine's memory, between 1 and 4&nbsp;GiB. Even with an evaluator that exits after every request, an unchanged commit, or one that touches none of the files read, resolves in 0.6&nbsp;s.</p>
       <p>Each request carries a fingerprint of the caller's Nix settings, made from its user configuration files and <code>NIX_CONFIG</code>, and an evaluator answers no caller whose settings differ from its own. Set <code>PENIX_EVALD_DEPS_DIR=DIR</code> to have the evaluator write each record it keeps to <code>DIR</code> and see what an answer depends on.</p>
       <table>
         <caption>On the penix repository, five-run medians on an aarch64-darwin laptop.</caption>
@@ -174,19 +176,22 @@ nix build .#your-package</code></pre>
         <thead><tr><th scope="col">option</th><th scope="col">default</th></tr></thead>
         <tbody>
           <tr><th scope="row"><code>services.penix-evald.users</code></th><td><code>{ root = { }; }</code></td></tr>
-          <tr><th scope="row"><code>services.penix-evald.idleExit</code></th><td><code>1800</code></td></tr>
-          <tr><th scope="row"><code>services.penix-evald.memoryMax</code></th><td><code>"4G"</code></td></tr>
+          <tr><th scope="row"><code>services.penix-evald.idleExit</code></th><td><code>120</code></td></tr>
+          <tr><th scope="row"><code>services.penix-evald.maxResidentMiB</code></th><td><code>null</code></td></tr>
+          <tr><th scope="row"><code>services.penix-evald.memoryMax</code></th><td><code>"6G"</code></td></tr>
         </tbody>
       </table>
-      <p>An evaluator exits after <code>idleExit</code> seconds without a request, and systemd starts it again on the next one. One that reaches <code>memoryMax</code> is restarted, and its next request evaluates from scratch. Each user's entry takes <code>environment</code> and <code>serviceConfig</code> for its unit.</p>
+      <p>An evaluator exits after <code>idleExit</code> seconds without a request, and systemd starts it again on the next one. Its answers live in <code>/var/cache/penix-evald-&lt;user&gt;</code>, so a fresh evaluator still reuses them. One whose resident size passes <code>maxResidentMiB</code> exits once it has answered, and with <code>null</code> that is an eighth of the machine's memory, between 1 and 4&nbsp;GiB. <code>memoryMax</code> is the hard limit for a single evaluation that grows past it. Each user's entry takes <code>environment</code> and <code>serviceConfig</code> for its unit.</p>
     </section>
 
     <section aria-labelledby="switches">
       <h2 id="switches">Faster switches</h2>
       <h3>Parallel evaluation by default</h3>
       <p>Determinate's evaluator can use several threads, but its <code>eval-cores</code> setting defaults to 1. In penix it defaults to 0, all cores, for every <code>nix</code> command, not only those the evaluator answers. A full evaluation of a nix-darwin configuration with home-manager took 9.9&nbsp;s on one core and 6.2&nbsp;s on ten. Set <code>eval-cores = 1</code> to go back.</p>
-      <h3>Systemd units without a process per symlink</h3>
-      <p>NixOS builds its <code>system-units</code>, <code>user-units</code> and <code>initrd-units</code> trees with a shell script that starts a process for every symlink, which cost 1.25&nbsp;s of CPU for 423 units. <code>nixosModules.fast</code> builds them with <code>penix-units</code>, one Rust process, on any NixOS machine. The <code>penixos-units-equivalence</code> check builds all three trees both ways and requires them to be identical, and the derivations are built locally, so nothing is lost from the binary cache.</p>
+      <h3>nixosModules.fast</h3>
+      <p>This module works on any NixOS machine and makes two changes.</p>
+      <p>NixOS builds its <code>system-units</code>, <code>user-units</code> and <code>initrd-units</code> trees with a shell script that starts a process for every symlink, which cost 1.25&nbsp;s of CPU for 423 units. <code>nixosModules.fast</code> builds them with <code>penix-units</code>, one Rust process. The <code>penixos-units-equivalence</code> check builds all three trees both ways and requires them to be identical, and the derivations are built locally, so nothing is lost from the binary cache.</p>
+      <p>The module also applies a patched <code>switch-to-configuration</code> that leaves each user's systemd manager alone when nothing it runs from the system changed. It compares user units and generators, the user manager's configuration, user tmpfiles rules and systemd itself, by content. A user whose previous switch did not finish still switches. Reloading every logged-in user's manager cost about 500&nbsp;ms per user on every switch, no-ops included. <code>penixos.skipUnchangedUserSwitch = false</code> turns this off.</p>
       <h3>nix-darwin activation</h3>
       <p><code>darwinModules.fast</code> puts shell functions in front of three commands nix-darwin's activation runs on every switch, <code>id -u</code>, <code>dscl . -create</code> and <code>defaults write</code>, and runs each only when it would change something. Settings changed by hand are still reset by the next switch. Under <code>sudo</code>, penix's <code>nix</code> resolves flake builds as the invoking user, against that user's warm evaluator.</p>
       <table>
@@ -227,7 +232,7 @@ nix build .#your-package</code></pre>
         <tbody>
           <tr><th scope="row"><code>penixos</code></th><td>The slim, fast, desktop, claude and cache modules together.</td></tr>
           <tr><th scope="row"><code>penixos-slim</code></th><td>Turns off documentation and the NixOS manual, default fonts, speech-dispatcher, containers, the installer tools, command-not-found, the default packages and channels.</td></tr>
-          <tr><th scope="row"><code>penixos-fast</code></th><td>The <code>/etc</code> overlay, userborn, <code>nixos-init</code>, nftables, compiled unit trees, a boot menu timeout of 0, no <code>NetworkManager-wait-online</code>, and a <code>switch-to-configuration</code> that skips reloading users' managers when their units did not change.</td></tr>
+          <tr><th scope="row"><code>penixos-fast</code></th><td><code>nixosModules.fast</code>, plus the <code>/etc</code> overlay, userborn, <code>nixos-init</code>, nftables, a boot menu timeout of 0 and no <code>NetworkManager-wait-online</code>.</td></tr>
           <tr><th scope="row"><code>penixos-desktop</code></th><td>Hyprland started by greetd for the desktop user, PipeWire, NetworkManager, the terminal and Claude Code.</td></tr>
           <tr><th scope="row"><code>penixos-claude</code></th><td>Claude Code's managed settings and instructions for the configuration directory, and passwordless <code>sudo penixos-rebuild</code>.</td></tr>
           <tr><th scope="row"><code>penixos-cache</code></th><td>Trusts penix's binary cache once it is published.</td></tr>
@@ -245,6 +250,7 @@ nix build .#your-package</code></pre>
           <tr><th scope="row"><code>penixos.claude.configDirectory</code></th><td><code>"/etc/penixos"</code></td></tr>
           <tr><th scope="row"><code>penixos.claude.passwordlessRebuild</code></th><td><code>true</code></td></tr>
           <tr><th scope="row"><code>penixos.compiledUnits</code></th><td><code>true</code></td></tr>
+          <tr><th scope="row"><code>penixos.skipUnchangedUserSwitch</code></th><td><code>true</code></td></tr>
           <tr><th scope="row"><code>penixos.cache.url</code></th><td><code>null</code></td></tr>
         </tbody>
       </table>

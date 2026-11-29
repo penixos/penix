@@ -24,6 +24,9 @@ Any NixOS flake: `penix.lib.nixosSystem { nixpkgs; system; config; modules; }`
 gives the same system as `nixpkgs.lib.nixosSystem` and lets the evaluator reuse
 its package set when `config` is plain data.
 
+`nixosModules.evaluator` keeps warm evaluators for services and CI jobs, and
+`nixosModules.fast` builds systemd unit trees in one process.
+
 PenixOS: `lib.penixos.nixosSystem { system; modules; }`, with the modules
 `nixosModules.penixos` (all of the below), `penixos-slim`, `penixos-fast`,
 `penixos-desktop`, `penixos-claude` and `penixos-cache`; `penixos-image` and

@@ -86,6 +86,79 @@ penix's daemon in every case:
 Each edit set a fresh value, so no evaluation cache could answer: Nix's own
 cache is on disk, keyed by content and shared between versions.
 
+## Answers that carry over to the next revision
+
+A new commit changes a flake's fingerprint, so the cache above misses on every
+push even when the commit touched nothing an answer depends on. In a flake that
+defines several hosts, a commit to one host's files would re-evaluate them all.
+
+While the evaluator runs, local sources (the root of a `git+file:` or `path:`
+flake, and inputs of those types) are mounted through an accessor that records
+every read: each file's contents hash, each `lstat`, directory listing and
+symlink target (patch `reuse-unchanged-answers.patch`; plain Nix never turns
+recording on). Two other uses are recorded because they reveal a source without
+reading it: its whole store path reaching a derivation or `builtins.toFile`
+(devirtualization), and its metadata (`rev`, `lastModified`, `narHash`, ...),
+which `call-flake.nix` passes through `builtins.__penixMeta`.
+
+After building an answer for `nix build` or `nix develop`, the evaluator keeps
+it with that record. For a later revision it compares the lock file's shape and
+each node's locked attributes; for a local node whose attributes changed it
+replays the recorded reads against the new tree (and the whole tree's store
+path, or the metadata, when those were used). If everything matches, the answer
+is reused; otherwise the flake is evaluated as usual. Reads made through values
+shared across evaluations count for every answer that uses them, so the record
+is a superset of what an answer depends on.
+
+On a flake of three NixOS hosts, building one host's system after a commit
+(penix's `nix`, warm evaluator; every `.drv` compared with plain `nix eval`):
+
+| commit | time | |
+|---|---|---|
+| touches only another host's files | 0.45 s | reused |
+| changes this host's settings | 3.6 s | evaluated |
+| changes a comment in this host's files | 1.8 s | evaluated |
+| dirty edit to another host's file | 0.48 s | reused |
+
+`PENIX_EVALD_DEPS_DIR=DIR` makes the evaluator write each record it keeps to
+DIR, to see what an answer depends on.
+
+The front end now sends every installable of a command in one request. The
+evaluator locks the flake once and forces their `drvPath`s together on the
+parallel evaluator (`nix_values_force_parallel`), so `nix build .#a .#b .#c`
+evaluates the three at once. It also accepts `--override-input` (passed to the
+lock) and `--option` for settings that only shape fetching and building
+(`connect-timeout`, `max-jobs`, `builders`, ...), which go to the real `nix
+build`. Each request carries a fingerprint of the caller's Nix settings (the
+contents of its user configuration files and `NIX_CONFIG`), and an evaluator
+answers no caller whose settings differ from its own.
+
+## Evaluators for services and CI: `nixosModules.evaluator`
+
+A command run by a CI job or a oneshot service starts an evaluator that dies
+with the job, so the next one is cold. `nixosModules.evaluator` gives listed
+users a socket-activated evaluator:
+
+```nix
+services.penix-evald = {
+  enable = true;
+  users.root = { };
+  users.ci-runner = {
+    environment.NIX_USER_CONF_FILES = "%d/tokens";
+    serviceConfig.LoadCredential = [ "tokens:/etc/nix/tokens.conf" ];
+  };
+};
+```
+
+Each listens on `/run/penix-evald/<user>.sock`, which penix's `nix` tries
+before starting its own; it exits after `idleExit` seconds without a request
+and is limited to `memoryMax`. An instance must get its callers' Nix settings,
+as the example does for a runner that reads tokens through
+`NIX_USER_CONF_FILES`.
+
+`nixosModules.fast` builds systemd's unit trees with `penix-units` (below) on
+any NixOS machine.
+
 ## Any NixOS flake: `penix.lib.nixosSystem`
 
 `nixpkgs.lib.nixosSystem` instantiates nixpkgs inside the module system, from

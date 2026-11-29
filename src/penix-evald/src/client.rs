@@ -289,6 +289,30 @@ pub fn resolve_many(
     }
 }
 
+/// `nix eval INSTALLABLE [--apply EXPR]`, printed as Nix prints the value.
+pub fn print(installable: &str, apply: Option<&str>) -> Resolved {
+    let Ok(cwd) = std::env::current_dir() else {
+        return Resolved::Pass("no working directory".into());
+    };
+    let apply = apply.unwrap_or_default();
+    if [installable, apply]
+        .iter()
+        .any(|s| s.contains(['\t', '\n']))
+    {
+        return Resolved::Pass("an argument contains a tab or newline".into());
+    }
+    let line = format!(
+        "print\t{}\t{}\t{installable}\t{apply}\n",
+        cwd.to_string_lossy(),
+        settings_fingerprint()
+    );
+    match request_lines(&socket_path(), &line) {
+        Ok(mut lines) if lines.len() == 1 => Resolved::decode(&lines.remove(0)),
+        Ok(_) => Resolved::Pass("unexpected reply".into()),
+        Err(e) => Resolved::Pass(e),
+    }
+}
+
 fn request_lines(socket: &Path, line: &str) -> Result<Vec<String>, String> {
     let mut stream = connect_or_spawn(socket)?;
     stream

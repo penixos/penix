@@ -1,24 +1,95 @@
-Skip reloading user managers when the user units did not change.
+Skip the user managers' switch when nothing they run from the system changed.
+
+Each user switch re-executes the user manager, reloads its units and runs
+nixos-activation (system.userActivationScripts and the user tmpfiles rules).
+When the new system has the same user units, user manager configuration,
+user generators, user tmpfiles rules and systemd as the old one, all of that
+reproduces the state the user manager is already in. A user whose previous
+switch did not finish (start, restart or reload lists left in
+$XDG_RUNTIME_DIR/nixos) still switches.
 
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -2378,8 +2378,17 @@
+@@ -1324,6 +1324,40 @@
+ }
+ 
+ /// Performs switch-to-configuration functionality for a single non-root user
++/// What `entry` of a system is, compared by content: a symlink by its target
++/// as written, a file by its bytes, a directory by its entries in order.
++/// `None` when it does not exist.
++fn system_entry(system: &Path, entry: &str) -> Option<Vec<Vec<u8>>> {
++    fn walk(path: &Path, out: &mut Vec<Vec<u8>>) -> std::io::Result<()> {
++        let meta = std::fs::symlink_metadata(path)?;
++        if meta.file_type().is_symlink() {
++            let mut item = b"L".to_vec();
++            item.extend(std::fs::read_link(path)?.as_os_str().as_encoded_bytes());
++            out.push(item);
++        } else if meta.is_dir() {
++            let mut names = std::fs::read_dir(path)?
++                .map(|e| e.map(|e| e.file_name()))
++                .collect::<std::io::Result<Vec<_>>>()?;
++            names.sort();
++            for name in names {
++                let mut item = b"D".to_vec();
++                item.extend(name.as_encoded_bytes());
++                out.push(item);
++                walk(&path.join(&name), out)?;
++            }
++            out.push(b"E".to_vec());
++        } else {
++            let mut item = b"F".to_vec();
++            item.extend(std::fs::read(path)?);
++            out.push(item);
++        }
++        Ok(())
++    }
++    let mut out = Vec::new();
++    walk(&system.join(entry), &mut out).ok()?;
++    Some(out)
++}
++
+ fn do_user_switch(parent_exe: String) -> anyhow::Result<()> {
+     if Path::new(&parent_exe)
+         != Path::new("/proc/self/exe")
+@@ -2378,8 +2412,39 @@
          .remove_match(reloading_token)
          .context("Failed to cleanup systemd Reloading match")?;
  
 -    // Reload user units
 -    match logind.list_users() {
-+    // Reload user units, unless they did not change: every user manager
-+    // then already runs exactly what the new configuration would give it.
-+    let user_units = |system: &Path| std::fs::canonicalize(system.join("etc/systemd/user")).ok();
-+    let user_units_unchanged = matches!(
-+        (user_units(&old_toplevel), user_units(&toplevel)),
-+        (Some(old), Some(new)) if old == new
-+    );
-+    if user_units_unchanged {
++    // Reload user units, unless nothing a user manager runs from the system
++    // changed.
++    let user_side_unchanged = system_entry(&old_toplevel, "etc/systemd/user").is_some()
++        && [
++            "etc/systemd/user",
++            "etc/systemd/user.conf",
++            "etc/systemd/user-generators",
++            "etc/systemd/user-environment-generators",
++            "etc/systemd/user-preset",
++            "etc/xdg/user-tmpfiles.d",
++            "etc/environment.d",
++            "systemd",
++        ]
++        .iter()
++        .all(|entry| system_entry(&old_toplevel, entry) == system_entry(&toplevel, entry));
++    let unfinished = |uid: u32| {
++        ["start-list", "restart-list", "reload-list"]
++            .iter()
++            .any(|list| Path::new(&format!("/run/user/{uid}/nixos/{list}")).exists())
++    };
++    if user_side_unchanged {
 +        eprintln!("user units unchanged, not reloading user managers");
 +    }
-+    match logind.list_users().map(|users| if user_units_unchanged { Vec::new() } else { users }) {
++    match logind.list_users().map(|users| {
++        if user_side_unchanged {
++            users
++                .into_iter()
++                .filter(|(uid, _, _)| unfinished(*uid))
++                .collect()
++        } else {
++            users
++        }
++    }) {
          Err(err) => {
              eprintln!("Unable to list users with logind: {err}");
              exit_code = 4;

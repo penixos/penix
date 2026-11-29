@@ -34,6 +34,7 @@ const COMMON_SWITCHES: &[&str] = &[
     "--quiet",
     "--show-trace",
     "--no-update-lock-file",
+    "--no-warn-dirty",
 ];
 const COMMON_OPTIONS: &[&str] = &["--log-format"];
 
@@ -47,6 +48,10 @@ enum Plan {
     },
     Json {
         installable: usize,
+    },
+    Print {
+        installable: usize,
+        apply: Option<usize>,
     },
     Develop {
         installable: Option<usize>,
@@ -65,6 +70,9 @@ enum Subcommand {
     Develop,
     Run,
     Eval,
+    PrintDevEnv,
+    PathInfo,
+    Log,
 }
 
 const SHELL_SWITCHES: &[&str] = &[
@@ -91,6 +99,20 @@ const DEVELOP_SWITCHES: &[&str] = &[
     "--check",
     "--install",
     "--installcheck",
+];
+const PRINT_DEV_ENV_SWITCHES: &[&str] = &["--json"];
+const PRINT_DEV_ENV_OPTIONS: &[&str] = &["--profile"];
+const PATH_INFO_SWITCHES: &[&str] = &[
+    "--json",
+    "-r",
+    "--recursive",
+    "-s",
+    "--size",
+    "-S",
+    "--closure-size",
+    "-h",
+    "--human-readable",
+    "--sigs",
 ];
 const DEVELOP_OPTIONS: &[&str] = &[
     "-j",
@@ -119,6 +141,7 @@ fn plan(args: &[String]) -> Option<(Plan, Vec<usize>)> {
     loop {
         match args.get(i).map(String::as_str) {
             Some("--extra-experimental-features") if neutral_features(args.get(i + 1)?) => i += 2,
+            Some("--no-warn-dirty") => i += 1,
             Some("--option") if client::NEUTRAL_SETTINGS.contains(&args.get(i + 1)?.as_str()) => {
                 args.get(i + 2)?;
                 i += 3;
@@ -134,17 +157,24 @@ fn plan(args: &[String]) -> Option<(Plan, Vec<usize>)> {
         "develop" => Subcommand::Develop,
         "run" => Subcommand::Run,
         "eval" => Subcommand::Eval,
+        "print-dev-env" => Subcommand::PrintDevEnv,
+        "path-info" => Subcommand::PathInfo,
+        "log" => Subcommand::Log,
         _ => return None,
     };
     let (switches, options): (&[&str], &[&str]) = match subcommand {
         Subcommand::Build => (BUILD_SWITCHES, BUILD_OPTIONS),
         Subcommand::Shell => (SHELL_SWITCHES, SHELL_OPTIONS),
         Subcommand::Develop => (DEVELOP_SWITCHES, DEVELOP_OPTIONS),
-        Subcommand::Run | Subcommand::Eval => (&[], &[]),
+        Subcommand::PrintDevEnv => (PRINT_DEV_ENV_SWITCHES, PRINT_DEV_ENV_OPTIONS),
+        Subcommand::PathInfo => (PATH_INFO_SWITCHES, &[]),
+        Subcommand::Eval => (&[], &["--apply"]),
+        Subcommand::Run | Subcommand::Log => (&[], &[]),
     };
     i += 1;
     let mut installables = Vec::new();
     let mut output = None;
+    let mut apply = None;
     let mut command_at = None;
     let mut program_args = None;
     while i < args.len() {
@@ -193,6 +223,14 @@ fn plan(args: &[String]) -> Option<(Plan, Vec<usize>)> {
             i += 3;
             continue;
         }
+        if subcommand == Subcommand::Eval && arg == "--apply" {
+            args.get(i + 1)?;
+            if apply.replace(i + 1).is_some() {
+                return None;
+            }
+            i += 2;
+            continue;
+        }
         if COMMON_OPTIONS.contains(&arg) || options.contains(&arg) {
             args.get(i + 1)?;
             i += 2;
@@ -227,15 +265,27 @@ fn plan(args: &[String]) -> Option<(Plan, Vec<usize>)> {
             program_args: program_args.unwrap_or(args.len()),
         }),
         Subcommand::Run => None,
-        Subcommand::Eval => match (installables.as_slice(), output) {
-            ([installable], Some("--raw")) => Some(Plan::Raw {
+        Subcommand::Eval => match (installables.as_slice(), output, apply) {
+            ([installable], Some("--raw"), None) => Some(Plan::Raw {
                 installable: *installable,
             }),
-            ([installable], Some("--json")) => Some(Plan::Json {
+            ([installable], Some("--json"), None) => Some(Plan::Json {
                 installable: *installable,
+            }),
+            ([installable], None, apply) if overrides.is_empty() => Some(Plan::Print {
+                installable: *installable,
+                apply,
             }),
             _ => None,
         },
+        Subcommand::PrintDevEnv if installables.len() <= 1 => Some(Plan::Develop {
+            installable: installables.first().copied(),
+            insert_at: args.len(),
+        }),
+        Subcommand::PrintDevEnv => None,
+        Subcommand::PathInfo if !installables.is_empty() => Some(Plan::Build { installables }),
+        Subcommand::Log if installables.len() == 1 => Some(Plan::Build { installables }),
+        Subcommand::PathInfo | Subcommand::Log => None,
     };
     plan.map(|plan| (plan, overrides))
 }
@@ -439,6 +489,12 @@ fn main() -> ExitCode {
             client::Resolved::Raw(value) => print_out(&value),
             _ => real_nix(&args),
         },
+        Plan::Print { installable, apply } => {
+            match client::print(&args[installable], apply.map(|ix| args[ix].as_str())) {
+                client::Resolved::Raw(value) => print_out(&format!("{value}\n")),
+                _ => real_nix(&args),
+            }
+        }
         Plan::Json { installable } => match resolve("json", overrides, &args[installable]) {
             client::Resolved::Raw(value) => print_out(&format!("{value}\n")),
             _ => real_nix(&args),
@@ -649,10 +705,93 @@ mod tests {
                 "build --no-link --print-out-paths --option connect-timeout 10 /etc/nixos#nixosConfigurations.nixos.config.system.build.toplevel"
             )
         );
+        let tool = |line: &[&str]| plan(&line.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        assert_eq!(
+            tool(&[
+                "--extra-experimental-features",
+                "nix-command flakes",
+                "build",
+                "--print-out-paths",
+                "/etc/nixos#nixosConfigurations.\"host\".config.system.build.toplevel",
+                "--no-link",
+            ]),
+            Some(Plan::Build {
+                installables: vec![4]
+            }),
+            "nixos-rebuild"
+        );
+        assert_eq!(
+            tool(&[
+                "build",
+                "/home/u/.config/home-manager#homeConfigurations.\"u@h\".activationPackage",
+                "--out-link",
+                "/tmp/gen",
+                "--print-build-logs",
+            ]),
+            Some(Plan::Build {
+                installables: vec![1]
+            }),
+            "home-manager build"
+        );
+        assert_eq!(
+            tool(&[
+                "eval",
+                "/home/u/.config/home-manager#homeConfigurations",
+                "--apply",
+                "x: x ? \"u@h\"",
+            ]),
+            Some(Plan::Print {
+                installable: 1,
+                apply: Some(3)
+            }),
+            "home-manager's configuration lookup"
+        );
+        assert_eq!(
+            tool(&[
+                "--no-warn-dirty",
+                "--extra-experimental-features",
+                "nix-command flakes",
+                "print-dev-env",
+                "--profile",
+                "/tmp/profile",
+                ".#",
+            ]),
+            Some(Plan::Develop {
+                installable: Some(6),
+                insert_at: 7
+            }),
+            "nix-direnv"
+        );
+        assert_eq!(
+            plan(&args("eval .#x")),
+            Some(Plan::Print {
+                installable: 1,
+                apply: None
+            })
+        );
+        assert_eq!(
+            plan(&args("path-info -S .#a .#b")),
+            Some(Plan::Build {
+                installables: vec![2, 3]
+            })
+        );
+        assert_eq!(
+            plan(&args("log .#a")),
+            Some(Plan::Build {
+                installables: vec![1]
+            })
+        );
         for passed in [
+            "eval --raw .#x --apply f",
+            "eval .#x --apply f --apply g",
+            "eval --override-input a b .#x",
+            "print-dev-env .#a .#b",
+            "path-info --derivation .#a",
+            "path-info",
+            "log .#a .#b",
+            "flake check",
             "build .#a -- .#b",
             "build --",
-            "eval nixpkgs#hello.name",
             "eval --raw --json .#x",
             "build --impure .#a",
             "build -f . hello",

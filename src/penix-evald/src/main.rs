@@ -835,6 +835,107 @@ impl Evaluator {
         }
     }
 
+    /// `nix eval INSTALLABLE [--apply EXPR]` without --raw or --json: the value
+    /// as Nix prints it, for the values whose printing is simple enough to
+    /// match exactly (booleans, integers, null, strings); anything else passes.
+    fn print(
+        &mut self,
+        cwd: &str,
+        installable: &str,
+        apply: Option<&str>,
+    ) -> Result<Resolved, String> {
+        let system = self.setting("system")?;
+        self.with_flake(
+            cwd,
+            installable,
+            Lock::Check,
+            &[],
+            |ev, outputs, fragment, flake| unsafe {
+                if flake.nix_config {
+                    return Ok(Resolved::Pass("the flake declares nixConfig".into()));
+                }
+                if ev.has_attr(outputs, "schemas")? {
+                    return Ok(Resolved::Pass("the flake declares its own schemas".into()));
+                }
+                let Some((value, _)) =
+                    ev.find(outputs, &candidates(fragment, &system, Role::Build)?)?
+                else {
+                    return Ok(Resolved::Pass("no such flake output attribute".into()));
+                };
+                let printed = match apply {
+                    None => ev.printed(value),
+                    Some(expr) => ev.applied(expr, cwd, value).and_then(|result| {
+                        let printed = ev.printed(result);
+                        nix_value_decref(ev.ctx, result);
+                        printed
+                    }),
+                };
+                nix_value_decref(ev.ctx, value);
+                Ok(printed?.map_or_else(
+                    || Resolved::Pass("a value only nix eval prints".into()),
+                    Resolved::Raw,
+                ))
+            },
+        )
+    }
+
+    /// `expr` (parsed relative to `cwd`, as `nix eval --apply` does) applied
+    /// to `value`.
+    unsafe fn applied(
+        &mut self,
+        expr: &str,
+        cwd: &str,
+        value: *mut nix_value,
+    ) -> Result<*mut nix_value, String> {
+        unsafe {
+            let f = self.nonnull(nix_alloc_value(self.ctx, self.state))?;
+            let out = self.nonnull(nix_alloc_value(self.ctx, self.state));
+            let result = out.and_then(|out| {
+                let expr = cstring(expr)?;
+                let base = cstring(cwd)?;
+                self.check(nix_expr_eval_from_string(
+                    self.ctx,
+                    self.state,
+                    expr.as_ptr(),
+                    base.as_ptr(),
+                    f,
+                ))
+                .and_then(|()| self.check(nix_value_call(self.ctx, self.state, f, value, out)))
+                .map(|()| out)
+                .inspect_err(|_| {
+                    nix_value_decref(self.ctx, out);
+                })
+            });
+            nix_value_decref(self.ctx, f);
+            result
+        }
+    }
+
+    /// The value as `nix eval` prints it, if it is a boolean, an integer, null
+    /// or a string.
+    unsafe fn printed(&mut self, value: *mut nix_value) -> Result<Option<String>, String> {
+        unsafe {
+            self.check(nix_value_force(self.ctx, self.state, value))?;
+            Ok(match nix_get_type(self.ctx, value) {
+                NIX_TYPE_BOOL => Some(
+                    if nix_get_bool(self.ctx, value) {
+                        "true"
+                    } else {
+                        "false"
+                    }
+                    .to_owned(),
+                ),
+                NIX_TYPE_INT => Some(nix_get_int(self.ctx, value).to_string()),
+                NIX_TYPE_NULL => Some("null".to_owned()),
+                NIX_TYPE_STRING => {
+                    let s = read_string(self.ctx, value).ok_or_else(|| self.error())?;
+                    (!s.contains('\u{fffd}')).then(|| literal_string(&s))
+                }
+                _ => None,
+            })
+        }
+    }
+
     unsafe fn json_of(&mut self, value: *mut nix_value) -> Result<Resolved, String> {
         const EXPR: &str = r#"v:
           let
@@ -1050,6 +1151,29 @@ fn candidates(fragment: &str, system: &str, role: Role) -> Result<Vec<Vec<String
     Ok(paths)
 }
 
+/// A string as Nix prints it (printLiteralString): quoted, with `"`, `\\`,
+/// newlines, returns, tabs and `${` escaped.
+fn literal_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '$' if chars.peek() == Some(&'{') => out.push_str("\\$"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 fn escape(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('\n', "\\n")
@@ -1193,6 +1317,31 @@ fn handle(
                 .iter()
                 .map(|answer| format!("ok\t{}\n", encode(answer)))
                 .collect()
+        }
+        ["print", cwd, settings, installable, apply] => {
+            let answer = if config_stamp() != stamp {
+                keep_going = false;
+                Resolved::Pass("the Nix configuration changed".into())
+            } else if *settings != own_settings {
+                Resolved::Pass("the evaluator runs with other Nix settings".into())
+            } else {
+                let apply = (!apply.is_empty()).then_some(*apply);
+                let started = Instant::now();
+                let answer = ev
+                    .print(cwd, installable, apply)
+                    .unwrap_or_else(Resolved::Pass);
+                eprintln!(
+                    "penix-evald: print {installable} in {:.3} s: {}",
+                    started.elapsed().as_secs_f64(),
+                    if matches!(answer, Resolved::Raw(_)) {
+                        "printed"
+                    } else {
+                        "passed"
+                    }
+                );
+                answer
+            };
+            format!("ok\t{}\n", encode(&answer))
         }
         _ => format!("err\tunknown request '{line}'\n"),
     };

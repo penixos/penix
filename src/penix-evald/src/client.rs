@@ -19,6 +19,20 @@ pub fn service_socket_path() -> PathBuf {
     PathBuf::from(format!("/run/penix-evald/{name}.sock"))
 }
 
+/// HOME, or the passwd entry's home when it is unset, as Nix finds it.
+fn home_dir() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("HOME") {
+        return Some(PathBuf::from(home));
+    }
+    let entry = unsafe { libc::getpwuid(libc::getuid()) };
+    if entry.is_null() {
+        return None;
+    }
+    use std::os::unix::ffi::OsStrExt;
+    let dir = unsafe { std::ffi::CStr::from_ptr((*entry).pw_dir) };
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes())))
+}
+
 /// Identifies the Nix settings this process gets from its environment: the
 /// contents of the user configuration files and NIX_CONFIG. An evaluator
 /// answers only callers whose settings match its own, whatever the paths.
@@ -34,12 +48,14 @@ pub fn settings_fingerprint() -> String {
         Some(files) => std::env::split_paths(&files).collect(),
         None => std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".config")))
+            .or_else(|| home_dir().map(|home| home.join(".config")))
             .map(|dir| vec![dir.join("nix/nix.conf")])
             .unwrap_or_default(),
     };
     for file in files {
-        feed(&std::fs::read(file).unwrap_or_default());
+        if let Ok(contents) = std::fs::read(file) {
+            feed(&contents);
+        }
     }
     feed(std::env::var("NIX_CONF_DIR").unwrap_or_default().as_bytes());
     format!("{hash:016x}")

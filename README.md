@@ -39,23 +39,26 @@ GitHub Pages by `.github/workflows/pages.yml`.
 Bare PenixOS (`penixos/bare/`) drops the NixOS module system and systemd: the
 whole OS is one attrset ([desktop.nix](penixos/bare/desktop.nix)), booted as a
 unified kernel image, a busybox-only initrd and busybox init, with the store as
-a squashfs partition. To put it on a USB stick (UEFI, Secure Boot off; nothing
-persists between boots yet):
+a squashfs partition. On first boot it turns the rest of the stick into a
+`penix-data` partition that keeps a writable layer over the store, Nix's
+database and `/home`. To put it on a USB stick (UEFI, Secure Boot off):
 
 ```
 nix build .#packages.x86_64-linux.image   or aarch64-linux
 penixos/flash.sh                          list external disks
 penixos/flash.sh result disk4             write it (macOS disk4, Linux sdb)
-penixos/vm.sh [IMAGE]                     or try it in QEMU/KVM on x86_64 Linux;
+penixos/vm.sh [--fresh] [IMAGE]           or try it in QEMU/KVM on x86_64 Linux;
                                           without IMAGE it downloads the latest one
 ```
 
 It boots into Hyprland set up like Omarchy: its keybindings (SUPER + K lists
-them), a top bar, LibreWolf, and web apps (SUPER + SHIFT + Y for YouTube, A for
-ChatGPT, ...) that each get their own LibreWolf profile. Wired networks connect
-on their own; for Wi-Fi press SUPER + CTRL + N. The welcome notification says how many
-seconds after the kernel started the desktop was ready; `dmesg | grep penix:`
-shows each boot stage.
+them), a top bar and web apps (SUPER + SHIFT + Y for YouTube, A for ChatGPT,
+...) that each get their own LibreWolf profile. LibreWolf isn't in the image:
+the first time it starts, Nix (upstream Nix for now, not penix's) downloads it
+from cache.penix.dev. Wired networks connect on their own; for Wi-Fi press
+SUPER + CTRL + N. The welcome notification says how many seconds after the
+kernel started the desktop was ready, and whether this was the first boot;
+`dmesg | grep penix:` shows each boot stage.
 
 Decisions and measurements: [doc/design.md](doc/design.md),
 [doc/research.md](doc/research.md), [doc/phase1.md](doc/phase1.md),

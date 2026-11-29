@@ -12,12 +12,51 @@ let
   inherit (config) kernel session;
   busybox = pkgs.busybox;
   udev = pkgs.systemdMinimal;
+  cache = import ../../nix/cache.nix;
+
+  # Packages fetched on first use instead of shipped: a launcher of the same
+  # name realises the store path (from the caches in /etc/nix/nix.conf) and runs it.
+  # The path is kept as a string, so the package itself stays out of the image.
+  launcher =
+    pkg:
+    let
+      # Without its string context, so the package isn't a dependency of the launcher.
+      exe = builtins.unsafeDiscardStringContext (lib.getExe pkg);
+    in
+    pkgs.writeShellScriptBin (baseNameOf exe) ''
+      exe=${exe}
+      if [ ! -e "$exe" ]; then
+        i=0
+        until [ -S /nix/var/nix/daemon-socket/socket ] || [ $i -gt 120 ]; do
+          i=$((i + 1))
+          sleep 0.5
+        done
+        notify-send -t 15000 "Downloading ${pkg.pname or pkg.name}" "It starts when the download is done."
+        if ! err=$(nix-store --realise ${builtins.unsafeDiscardStringContext (toString pkg)} 2>&1 >/dev/null); then
+          notify-send -u critical "Couldn't download ${pkg.pname or pkg.name}" "$(echo "$err" | tail -n 1)"
+          exit 1
+        fi
+      fi
+      exec "$exe" "$@"
+    '';
+
+  # Waits until Nix's database knows the store's own paths, which first boot
+  # loads from the image; until then a client would see them as missing.
+  nixDaemon = pkgs.writeScript "nix-daemon" ''
+    #!${busybox}/bin/sh
+    if [ ! -e /nix/var/nix/db/db.sqlite ]; then
+      echo "penix: registering the store" >/dev/kmsg
+      ${config.nix}/bin/nix-store --load-db </nix/store/nix-path-registration
+      echo "penix: store registered" >/dev/kmsg
+    fi
+    exec ${config.nix}/bin/nix-daemon
+  '';
 
   modules = pkgs.aggregateModules [ (lib.getOutput "modules" kernel) ];
 
   sw = pkgs.buildEnv {
     name = "penixos-sw";
-    paths = config.packages ++ [
+    paths = config.packages ++ [ config.nix ] ++ map launcher config.onDemand ++ [
       (pkgs.runCommand "penixos-power" { } ''
         mkdir -p $out/bin
         for c in poweroff reboot halt; do ln -s ${busybox}/bin/busybox $out/bin/$c; done
@@ -38,6 +77,14 @@ let
 
   # ponytail: fixed users and groups; generate them from config when a second user is needed.
   etc = config.etc or { } // {
+    # ponytail: builds run as root without a sandbox; add nixbld users when PenixOS builds more than it substitutes.
+    "nix/nix.conf" = ''
+      build-users-group =
+      sandbox = false
+      experimental-features = nix-command flakes
+      substituters = https://cache.nixos.org ${cache.url}
+      trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= ${cache.publicKey}
+    '';
     passwd = ''
       root:x:0:0:root:/root:${pkgs.bashInteractive}/bin/bash
       messagebus:x:4:4::/run/dbus:${pkgs.coreutils}/bin/false
@@ -92,7 +139,7 @@ let
     '';
     inittab = ''
       ::sysinit:/run/current-system/init sysinit
-      ${lib.concatMapStrings (cmd: "::respawn:${cmd}\n") (lib.attrValues config.services)}
+      ${lib.concatMapStrings (cmd: "::respawn:${cmd}\n") (lib.attrValues config.services ++ [ nixDaemon ])}
       tty1::respawn:/run/current-system/init session
       tty2::askfirst:-${pkgs.bashInteractive}/bin/bash
       ::ctrlaltdel:${busybox}/bin/reboot
@@ -155,7 +202,7 @@ let
     ln -s ${etcDir} $out/etc
     ln -s ${sw} $out/sw
     ln -s ${root} $out/lib
-    ln -s ${pkgs.mesa} $out/opengl-driver
+    ln -s ${config.mesa or pkgs.mesa} $out/opengl-driver
     substitute ${./init.sh} $out/init \
       --subst-var-by busybox ${busybox} \
       --subst-var-by udev ${udev} \
@@ -185,6 +232,9 @@ let
     "virtio_blk"
     "virtio_scsi"
     "squashfs"
+    # the writable layer
+    "ext4"
+    "overlay"
   ];
 
   initrdModulesTree = pkgs.makeModulesClosure {
@@ -212,6 +262,15 @@ let
         source = "${initrdModulesTree}/lib/modules";
         target = "/lib/modules";
       }
+      # First boot makes the penix-data partition.
+      {
+        source = "${pkgs.util-linux}/bin/sfdisk";
+        target = "/usr/bin/sfdisk";
+      }
+      {
+        source = "${pkgs.e2fsprogs}/bin/mke2fs";
+        target = "/usr/bin/mke2fs";
+      }
     ];
   };
 
@@ -236,7 +295,9 @@ let
         closure = pkgs.closureInfo { rootPaths = [ toplevel ]; };
       }
       ''
-        mksquashfs $(cat $closure/store-paths) $out -keep-as-directory -all-root -no-hardlinks \
+        # Nix's database entries for the store's paths, loaded on first boot.
+        cp $closure/registration nix-path-registration
+        mksquashfs $(cat $closure/store-paths) nix-path-registration $out -keep-as-directory -all-root -no-hardlinks \
           -b 131072 -comp zstd -Xcompression-level 19 -quiet
       '';
 
@@ -272,4 +333,6 @@ in
     uki
     image
     ;
+  # Everything the launchers fetch, for pushing to the binary cache.
+  onDemand = pkgs.linkFarmFromDrvs "penixos-on-demand" config.onDemand;
 }

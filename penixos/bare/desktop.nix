@@ -98,6 +98,9 @@ let
     wwanSupport = false;
   };
 
+  # fuzzel without SVG icons (they are off in its config): no resvg, 43 MB less.
+  fuzzel = pkgs.fuzzel.override { svgSupport = false; };
+
   # amixer for the volume keys, without the PipeWire and ffmpeg ALSA plugins.
   alsa-utils = pkgs.alsa-utils.override {
     withPipewireLib = false;
@@ -343,7 +346,11 @@ let
       hl.exec_cmd("amixer -q sset Master 50% unmute")
       -- Seconds since the kernel started (firmware not included), shown so every boot is timed.
       local uptime = io.open("/proc/uptime"):read("n")
-      hl.notification.create({ text = string.format("PenixOS ready in %.1f s. SUPER + K lists the keybindings.", uptime), timeout = 10000 })
+      local boot_file = io.open("/run/penix/boot")
+      local boot = boot_file and boot_file:read("l") or ""
+      if boot_file then boot_file:close() end
+      local note = ({ first = " (first boot)", ram = " (no room on the disk: nothing is kept)" })[boot] or ""
+      hl.notification.create({ text = string.format("PenixOS ready in %.1f s%s. SUPER + K lists the keybindings.", uptime, note), timeout = 10000 })
     end)
 
     local active_border = "rgb(${c.accent})"
@@ -526,7 +533,6 @@ in
       iwd
       impala
       curl
-      gitMinimal
       btop
       foot
       hyprland
@@ -538,9 +544,36 @@ in
       slurp
       alsa-utils
       adwaita-icon-theme
-      librewolf
     ]
     ++ tools;
+
+  nix = pkgs.nix;
+
+  # Fetched the first time they are started (see launcher in ./default.nix).
+  onDemand = [ librewolf ];
+
+  # GPU drivers for PCs and VMs only: Intel, AMD, NVIDIA (nouveau), VMware,
+  # QEMU (virgl) and the software renderer. No Vulkan drivers: nothing here draws with Vulkan.
+  mesa =
+    if pkgs.stdenv.hostPlatform.isx86_64 then
+      pkgs.mesa.override {
+        galliumDrivers = [
+          "crocus"
+          "i915"
+          "iris"
+          "llvmpipe"
+          "nouveau"
+          "r300"
+          "r600"
+          "radeonsi"
+          "svga"
+          "virgl"
+        ];
+        vulkanDrivers = [ ];
+        vulkanLayers = [ ];
+      }
+    else
+      pkgs.mesa;
   fonts = with pkgs; [
     jetbrains-mono
     nerd-fonts.symbols-only

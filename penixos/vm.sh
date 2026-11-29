@@ -1,22 +1,29 @@
 #!/bin/sh
-# Boot a PenixOS image in a QEMU/KVM window on x86_64 Linux, attached as a USB
-# stick like the real thing. Changes are thrown away when the VM stops.
+# Boot PenixOS in a QEMU/KVM window on x86_64 Linux, from a 16 GB virtual USB
+# stick holding the image, like a stick you flashed it to.
 #
-#   penixos/vm.sh [IMAGE]
+#   penixos/vm.sh [--fresh] [IMAGE]
 #
 # Without IMAGE it downloads the latest prebuilt image (about 1 GB) from
 # cache.penix.dev into ~/.cache/penixos, and only again when it changes.
+# The stick keeps what PenixOS writes (its /home and downloaded packages)
+# between runs, until the image changes; --fresh starts from a blank stick, so
+# PenixOS goes through its first boot again. The welcome notification says how
+# long the boot took after the kernel started.
+#
 # Needs QEMU and UEFI firmware (Arch/Omarchy: pacman -S qemu-desktop edk2-ovmf).
 # Click into the window and press Ctrl+Alt+G so SUPER shortcuts reach the guest.
 # Without working host GL, swap virtio-vga-gl/gl=on for virtio-vga/gl=off.
-# The welcome notification says how long the boot took after the kernel started.
 set -eu
+
+fresh=
+[ "${1:-}" = --fresh ] && { fresh=1; shift; }
+dir=${XDG_CACHE_HOME:-$HOME/.cache}/penixos
+mkdir -p "$dir"
 
 image=${1:-}
 if [ -z "$image" ]; then
-  dir=${XDG_CACHE_HOME:-$HOME/.cache}/penixos
   image=$dir/penixos-x86_64.img
-  mkdir -p "$dir"
   echo "vm.sh: fetching the latest image into $dir"
   # -R keeps the server's date on the file; -z then downloads only a newer one.
   zst=$dir/penixos-x86_64.img.zst
@@ -27,6 +34,16 @@ if [ -z "$image" ]; then
   if [ ! -f "$image" ] || [ "$(stat -c %Y "$zst")" != "$before" ]; then
     zstd -dqf "$zst" -o "$image"
   fi
+fi
+image=$(realpath "$image")
+
+# The stick: a copy-on-write layer over the image, so the image itself never changes.
+stick=$dir/stick.qcow2
+if [ -n "$fresh" ] || [ ! -f "$stick" ] || [ "$image" -nt "$stick" ] ||
+  ! qemu-img info "$stick" | grep -qxF "backing file: $image"; then
+  rm -f "$stick"
+  qemu-img create -q -f qcow2 -b "$image" -F raw "$stick" 16G
+  echo "vm.sh: blank stick, so PenixOS does its first boot"
 fi
 
 for fw in /usr/share/edk2/x64/OVMF_CODE.4m.fd /usr/share/OVMF/OVMF_CODE_4M.fd \
@@ -42,6 +59,6 @@ if [ -w /dev/kvm ]; then accel="-enable-kvm -cpu host"; else accel="-cpu max"; f
 exec qemu-system-x86_64 $accel -machine q35 -smp 4 -m 4G \
   -drive if=pflash,format=raw,readonly=on,file="$fw" \
   -device qemu-xhci -device usb-tablet \
-  -drive if=none,id=stick,format=raw,snapshot=on,file="$image" -device usb-storage,drive=stick \
+  -drive if=none,id=stick,format=qcow2,file="$stick" -device usb-storage,drive=stick \
   -device virtio-vga-gl -display gtk,gl=on \
   -nic user,model=virtio-net-pci

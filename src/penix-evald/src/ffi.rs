@@ -128,6 +128,38 @@ unsafe extern "C" {
         callback: nix_get_string_callback,
         user_data: *mut c_void,
     ) -> nix_err;
+    pub fn nix_locked_flake_penix_deps(
+        context: *mut nix_c_context,
+        fetch_settings: *mut nix_fetchers_settings,
+        state: *mut EvalState,
+        locked: *mut nix_locked_flake,
+        callback: nix_get_string_callback,
+        user_data: *mut c_void,
+    ) -> nix_err;
+    pub fn nix_locked_flake_penix_deps_hold(
+        context: *mut nix_c_context,
+        fetch_settings: *mut nix_fetchers_settings,
+        state: *mut EvalState,
+        locked: *mut nix_locked_flake,
+        deps: *const c_char,
+        holds: *mut bool,
+    ) -> nix_err;
+    pub fn nix_values_force_parallel(
+        context: *mut nix_c_context,
+        state: *mut EvalState,
+        values: *mut *mut nix_value,
+        n: usize,
+    ) -> nix_err;
+    pub fn nix_eval_state_penix_record_reads(
+        context: *mut nix_c_context,
+        state: *mut EvalState,
+    ) -> nix_err;
+    pub fn nix_flake_lock_flags_add_input_override(
+        context: *mut nix_c_context,
+        flags: *mut nix_flake_lock_flags,
+        input_path: *const c_char,
+        flake_ref: *mut nix_flake_reference,
+    ) -> nix_err;
     pub fn nix_locked_flake_read_path(
         context: *mut nix_c_context,
         locked: *mut nix_locked_flake,

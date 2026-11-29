@@ -36,6 +36,24 @@ const COMMON_SWITCHES: &[&str] = &[
     "--no-update-lock-file",
 ];
 const COMMON_OPTIONS: &[&str] = &["--log-format"];
+/// Settings `--option` may set without changing what an evaluation returns:
+/// they only shape fetching and building, which the real nix still does.
+const NEUTRAL_SETTINGS: &[&str] = &[
+    "connect-timeout",
+    "stalled-download-timeout",
+    "download-attempts",
+    "http-connections",
+    "max-jobs",
+    "cores",
+    "max-silent-time",
+    "timeout",
+    "fallback",
+    "keep-going",
+    "keep-failed",
+    "builders",
+    "builders-use-substitutes",
+    "log-lines",
+];
 
 #[derive(Debug, PartialEq)]
 enum Plan {
@@ -113,14 +131,21 @@ fn flake_installable(target: &str) -> bool {
         && !target.starts_with("/nix/store/")
 }
 
-fn plan(args: &[String]) -> Option<Plan> {
+/// What to do, and where the `--override-input INPUT FLAKE` triples are.
+fn plan(args: &[String]) -> Option<(Plan, Vec<usize>)> {
     let mut i = 0;
-    while args.get(i).map(String::as_str) == Some("--extra-experimental-features") {
-        if !neutral_features(args.get(i + 1)?) {
-            return None;
+    loop {
+        match args.get(i).map(String::as_str) {
+            Some("--extra-experimental-features") if neutral_features(args.get(i + 1)?) => i += 2,
+            Some("--option") if NEUTRAL_SETTINGS.contains(&args.get(i + 1)?.as_str()) => {
+                args.get(i + 2)?;
+                i += 3;
+            }
+            Some("--extra-experimental-features" | "--option") => return None,
+            _ => break,
         }
-        i += 2;
     }
+    let mut overrides = Vec::new();
     let subcommand = match args.get(i)?.as_str() {
         "build" => Subcommand::Build,
         "shell" => Subcommand::Shell,
@@ -172,6 +197,20 @@ fn plan(args: &[String]) -> Option<Plan> {
             i += 2;
             continue;
         }
+        if arg == "--option" {
+            if !NEUTRAL_SETTINGS.contains(&args.get(i + 1)?.as_str()) {
+                return None;
+            }
+            args.get(i + 2)?;
+            i += 3;
+            continue;
+        }
+        if arg == "--override-input" && subcommand != Subcommand::Run {
+            args.get(i + 2)?;
+            overrides.push(i);
+            i += 3;
+            continue;
+        }
         if COMMON_OPTIONS.contains(&arg) || options.contains(&arg) {
             args.get(i + 1)?;
             i += 2;
@@ -192,7 +231,7 @@ fn plan(args: &[String]) -> Option<Plan> {
     if !installables.iter().all(|&ix| flake_installable(&args[ix])) {
         return None;
     }
-    match subcommand {
+    let plan = match subcommand {
         Subcommand::Build => Some(Plan::Build { installables }),
         Subcommand::Shell if !installables.is_empty() => Some(Plan::Build { installables }),
         Subcommand::Shell => None,
@@ -215,7 +254,8 @@ fn plan(args: &[String]) -> Option<Plan> {
             }),
             _ => None,
         },
-    }
+    };
+    plan.map(|plan| (plan, overrides))
 }
 
 struct SudoUser {
@@ -250,16 +290,28 @@ fn sudo_user() -> Option<SudoUser> {
     })
 }
 
-fn resolve(mode: &str, installable: &str) -> client::Resolved {
+fn resolve_many(
+    mode: &str,
+    overrides: &[(&str, &str)],
+    installables: &[&str],
+) -> Vec<client::Resolved> {
     let Some(user) = sudo_user() else {
-        return client::resolve(mode, installable);
+        return client::resolve_many(mode, overrides, installables);
+    };
+    let pass = |reason: &str| {
+        installables
+            .iter()
+            .map(|_| client::Resolved::Pass(reason.into()))
+            .collect()
     };
     let Ok(exe) = std::env::current_exe() else {
-        return client::Resolved::Pass("no executable path".into());
+        return pass("no executable path");
     };
     let mut command = Command::new(exe);
     command
-        .args(["--penix-resolve", mode, installable])
+        .args(["--penix-resolve", mode, &overrides.len().to_string()])
+        .args(overrides.iter().flat_map(|(input, flake)| [input, flake]))
+        .args(installables)
         .env("HOME", &user.home)
         .env("USER", user.name.to_string_lossy().as_ref())
         .env_remove("TMPDIR")
@@ -280,10 +332,33 @@ fn resolve(mode: &str, installable: &str) -> client::Resolved {
     }
     match command.output() {
         Ok(out) if out.status.success() => {
-            client::Resolved::decode(String::from_utf8_lossy(&out.stdout).trim_end_matches('\n'))
+            let answers: Vec<client::Resolved> = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(client::Resolved::decode)
+                .collect();
+            if answers.len() == installables.len() {
+                answers
+            } else {
+                pass("resolving as the sudo user gave the wrong number of answers")
+            }
         }
-        _ => client::Resolved::Pass("resolving as the sudo user failed".into()),
+        _ => pass("resolving as the sudo user failed"),
     }
+}
+
+fn resolve(mode: &str, overrides: &[(&str, &str)], installable: &str) -> client::Resolved {
+    resolve_many(mode, overrides, &[installable])
+        .pop()
+        .unwrap_or_else(|| client::Resolved::Pass("no answer".into()))
+}
+
+/// The arguments without the `--override-input` triples at `overrides`.
+fn without_overrides(args: &[String], overrides: &[usize]) -> Vec<String> {
+    args.iter()
+        .enumerate()
+        .filter(|(i, _)| !overrides.iter().any(|&o| (o..o + 3).contains(i)))
+        .map(|(_, arg)| arg.clone())
+        .collect()
 }
 
 fn accelerated() -> bool {
@@ -324,27 +399,46 @@ fn main() -> ExitCode {
         eprintln!("penix: {REAL_NIX}: {error}");
         return ExitCode::from(127);
     };
-    if let [flag, mode, installable] = args.as_slice()
+    if let [flag, mode, count, rest @ ..] = args.as_slice()
         && flag == "--penix-resolve"
     {
-        println!("{}", client::resolve(mode, installable).encode());
+        let Some(count) = count.parse::<usize>().ok().filter(|&n| rest.len() >= 2 * n) else {
+            return ExitCode::from(2);
+        };
+        let (pairs, installables) = rest.split_at(2 * count);
+        let overrides: Vec<(&str, &str)> = pairs
+            .chunks(2)
+            .map(|pair| (pair[0].as_str(), pair[1].as_str()))
+            .collect();
+        let installables: Vec<&str> = installables.iter().map(String::as_str).collect();
+        for answer in client::resolve_many(mode, &overrides, &installables) {
+            println!("{}", answer.encode());
+        }
         return ExitCode::SUCCESS;
     }
-    let Some(plan) = accelerated().then(|| plan(&args)).flatten() else {
+    let Some((plan, override_at)) = accelerated().then(|| plan(&args)).flatten() else {
         return real_nix(&args);
     };
+    let overrides: Vec<(&str, &str)> = override_at
+        .iter()
+        .map(|&i| (args[i + 1].as_str(), args[i + 2].as_str()))
+        .collect();
+    let overrides = overrides.as_slice();
     match plan {
         Plan::Build { installables } => {
-            let mut args = args.clone();
+            let mut built = args.clone();
             let targets: Vec<Option<usize>> = if installables.is_empty() {
                 vec![None]
             } else {
                 installables.into_iter().map(Some).collect()
             };
+            let names: Vec<&str> = targets
+                .iter()
+                .map(|target| target.map_or(".", |ix| args[ix].as_str()))
+                .collect();
             let mut derived = Vec::new();
-            for target in &targets {
-                let installable = target.map_or(".", |ix| args[ix].as_str());
-                match resolve("build", installable) {
+            for (target, answer) in targets.iter().zip(resolve_many("build", overrides, &names)) {
+                match answer {
                     client::Resolved::Build { drv, outputs } => {
                         derived.push((*target, format!("{drv}^{outputs}")))
                     }
@@ -353,17 +447,17 @@ fn main() -> ExitCode {
             }
             for (target, path) in derived {
                 match target {
-                    Some(ix) => args[ix] = path,
-                    None => args.push(path),
+                    Some(ix) => built[ix] = path,
+                    None => built.push(path),
                 }
             }
-            real_nix(&args)
+            real_nix(&without_overrides(&built, &override_at))
         }
-        Plan::Raw { installable } => match resolve("raw", &args[installable]) {
+        Plan::Raw { installable } => match resolve("raw", overrides, &args[installable]) {
             client::Resolved::Raw(value) => print_out(&value),
             _ => real_nix(&args),
         },
-        Plan::Json { installable } => match resolve("json", &args[installable]) {
+        Plan::Json { installable } => match resolve("json", overrides, &args[installable]) {
             client::Resolved::Raw(value) => print_out(&format!("{value}\n")),
             _ => real_nix(&args),
         },
@@ -372,14 +466,14 @@ fn main() -> ExitCode {
             insert_at,
         } => {
             let target = installable.map_or(".", |ix| args[ix].as_str());
-            match resolve("develop", target) {
+            match resolve("develop", overrides, target) {
                 client::Resolved::Build { drv, .. } => {
-                    let mut args = args.clone();
+                    let mut built = args.clone();
                     match installable {
-                        Some(ix) => args[ix] = drv,
-                        None => args.insert(insert_at, drv),
+                        Some(ix) => built[ix] = drv,
+                        None => built.insert(insert_at, drv),
                     }
-                    real_nix(&args)
+                    real_nix(&without_overrides(&built, &override_at))
                 }
                 _ => real_nix(&args),
             }
@@ -389,7 +483,8 @@ fn main() -> ExitCode {
             program_args,
         } => {
             let target = installable.map_or(".", |ix| args[ix].as_str());
-            let client::Resolved::Run { program, context } = resolve("run", target) else {
+            let client::Resolved::Run { program, context } = resolve("run", overrides, target)
+            else {
                 return real_nix(&args);
             };
             if !context.is_empty() {
@@ -435,10 +530,14 @@ fn print_out(text: &str) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{Plan, plan};
+    use super::Plan;
 
     fn args(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    fn plan(args: &[String]) -> Option<Plan> {
+        super::plan(args).map(|(plan, _)| plan)
     }
 
     #[test]
@@ -550,13 +649,30 @@ mod tests {
         .map(str::to_owned)
         .to_vec();
         assert_eq!(plan(&other_feature), None);
+        let deploy = args(
+            "build --no-link --print-out-paths --option connect-timeout 10 --override-input cfg path:/tmp/c /etc/nixos#nixosConfigurations.nixos.config.system.build.toplevel",
+        );
+        assert_eq!(
+            super::plan(&deploy),
+            Some((
+                Plan::Build {
+                    installables: vec![9]
+                },
+                vec![6]
+            ))
+        );
+        assert_eq!(
+            super::without_overrides(&deploy, &[6]),
+            args(
+                "build --no-link --print-out-paths --option connect-timeout 10 /etc/nixos#nixosConfigurations.nixos.config.system.build.toplevel"
+            )
+        );
         for passed in [
             "build .#a -- .#b",
             "build --",
             "eval nixpkgs#hello.name",
             "eval --raw --json .#x",
             "build --impure .#a",
-            "build --override-input nixpkgs . .#a",
             "build -f . hello",
             "build .#a^dev",
             "build /nix/store/abc-x.drv^out",
@@ -571,6 +687,8 @@ mod tests {
             "run .#tool --flag",
             "run --impure .#a",
             "--option x y build .#a",
+            "build --option pure-eval false .#a",
+            "run --override-input nixpkgs . .#a",
             "profile install .#a",
         ] {
             assert_eq!(plan(&args(passed)), None, "{passed}");

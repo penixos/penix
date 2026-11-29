@@ -2,13 +2,16 @@
 mod client;
 mod ffi;
 
+use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_uint, c_void};
 use std::io::{BufRead, BufReader, Write};
+use std::os::fd::FromRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::ExitCode;
 use std::ptr;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -56,8 +59,16 @@ struct Evaluator {
     state: *mut EvalState,
     fetch_settings: *mut nix_fetchers_settings,
     flake_settings: *mut nix_flake_settings,
-    answers: std::collections::HashMap<(String, Mode, String), Resolved>,
+    answers: HashMap<(String, Mode, String), Resolved>,
+    /// Answers that may hold for other revisions of their flake, with what
+    /// they were computed from (nix_locked_flake_penix_deps), newest first.
+    reusable: HashMap<(Mode, String), Vec<Reusable>>,
 }
+
+/// An answer and what it was computed from.
+type Reusable = (Rc<str>, Resolved);
+
+const REUSABLE_PER_KEY: usize = 4;
 
 fn cstring(s: &str) -> Result<CString, String> {
     CString::new(s).map_err(|_| format!("'{s}' contains a NUL byte"))
@@ -104,7 +115,8 @@ impl Evaluator {
                 state: ptr::null_mut(),
                 fetch_settings: ptr::null_mut(),
                 flake_settings: ptr::null_mut(),
-                answers: std::collections::HashMap::new(),
+                answers: HashMap::new(),
+                reusable: HashMap::new(),
             };
             ev.check(nix_libutil_init(ctx))?;
             ev.check(nix_libstore_init(ctx))?;
@@ -129,6 +141,7 @@ impl Evaluator {
                 builder,
             ))?;
             ev.state = ev.nonnull(nix_eval_state_build(ctx, builder))?;
+            ev.check(nix_eval_state_penix_record_reads(ctx, ev.state))?;
             Ok(ev)
         }
     }
@@ -138,6 +151,7 @@ impl Evaluator {
             cwd,
             installable,
             Lock::Virtual,
+            &[],
             |ev, outputs, fragment, _| unsafe {
                 let mut names = attr_path(fragment)?;
                 names.push("drvPath".to_owned());
@@ -149,50 +163,283 @@ impl Evaluator {
         )
     }
 
-    fn resolve(&mut self, cwd: &str, mode: Mode, installable: &str) -> Result<Resolved, String> {
+    /// Resolves installables of one command. Those of the same flake are
+    /// resolved together: one lock, and their derivations evaluated in
+    /// parallel. Always one answer per installable.
+    fn resolve_many(
+        &mut self,
+        cwd: &str,
+        mode: Mode,
+        overrides: &[(String, String)],
+        installables: &[String],
+    ) -> Vec<Resolved> {
+        let mut answers: Vec<Option<Resolved>> = vec![None; installables.len()];
+        let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+        for (i, installable) in installables.iter().enumerate() {
+            let flake = installable
+                .split_once('#')
+                .map_or(installable.as_str(), |(f, _)| f);
+            match groups.iter_mut().find(|(f, _)| *f == flake) {
+                Some((_, members)) => members.push(i),
+                None => groups.push((flake, vec![i])),
+            }
+        }
+        for (_, members) in groups {
+            let fragments: Result<Vec<String>, String> = members
+                .iter()
+                .map(|&i| self.fragment(cwd, &installables[i]))
+                .collect();
+            let group = fragments.and_then(|fragments| {
+                self.resolve_group(cwd, mode, overrides, &installables[members[0]], &fragments)
+            });
+            match group {
+                Ok(group) => {
+                    for (&i, answer) in members.iter().zip(group) {
+                        answers[i] = Some(answer);
+                    }
+                }
+                Err(e) => {
+                    for &i in &members {
+                        answers[i] = Some(Resolved::Pass(e.clone()));
+                    }
+                }
+            }
+        }
+        answers
+            .into_iter()
+            .map(|a| a.unwrap_or_else(|| Resolved::Pass("unresolved".into())))
+            .collect()
+    }
+
+    fn fragment(&self, cwd: &str, installable: &str) -> Result<String, String> {
+        unsafe {
+            let flags = self.nonnull(nix_flake_reference_parse_flags_new(
+                self.ctx,
+                self.flake_settings,
+            ))?;
+            let result = self
+                .check(nix_flake_reference_parse_flags_set_base_directory(
+                    self.ctx,
+                    flags,
+                    cwd.as_ptr().cast(),
+                    cwd.len(),
+                ))
+                .and_then(|()| {
+                    let mut reference: *mut nix_flake_reference = ptr::null_mut();
+                    let mut fragment = String::new();
+                    self.check(nix_flake_reference_and_fragment_from_string(
+                        self.ctx,
+                        self.fetch_settings,
+                        self.flake_settings,
+                        flags,
+                        installable.as_ptr().cast(),
+                        installable.len(),
+                        &mut reference,
+                        collect_string,
+                        (&mut fragment as *mut String).cast(),
+                    ))?;
+                    nix_flake_reference_free(reference);
+                    Ok(fragment)
+                });
+            nix_flake_reference_parse_flags_free(flags);
+            result
+        }
+    }
+
+    fn resolve_group(
+        &mut self,
+        cwd: &str,
+        mode: Mode,
+        overrides: &[(String, String)],
+        installable: &str,
+        fragments: &[String],
+    ) -> Result<Vec<Resolved>, String> {
         let system = self.setting("system")?;
         self.with_flake(
             cwd,
             installable,
             Lock::Check,
-            |ev, outputs, fragment, flake| unsafe {
+            overrides,
+            |ev, outputs, _, flake| unsafe {
+                let pass = |reason: &str| {
+                    fragments
+                        .iter()
+                        .map(|_| Resolved::Pass(reason.into()))
+                        .collect()
+                };
                 if flake.nix_config {
-                    return Ok(Resolved::Pass("the flake declares nixConfig".into()));
+                    return Ok(pass("the flake declares nixConfig"));
                 }
                 if ev.has_attr(outputs, "schemas")? {
-                    return Ok(Resolved::Pass("the flake declares its own schemas".into()));
+                    return Ok(pass("the flake declares its own schemas"));
                 }
-                let key = flake.fingerprint.map(|fp| (fp, mode, fragment.to_owned()));
-                if let Some(answer) = key.as_ref().and_then(|key| ev.answers.get(key))
-                    && ev.still_valid(answer)
-                {
-                    return Ok(answer.clone());
-                }
-                let Some((value, schema)) =
-                    ev.find(outputs, &candidates(fragment, &system, mode.role())?)?
-                else {
-                    return Ok(Resolved::Pass("no such flake output attribute".into()));
-                };
-                let result = match mode {
-                    Mode::Build => ev.build_target(value),
-                    Mode::Raw => ev.coerce_to_string(value).map(Resolved::Raw),
-                    Mode::Json => ev.json_of(value),
-                    Mode::Develop => ev.develop_target(value),
-                    Mode::Run => {
-                        ev.run_target(value, matches!(schema.as_str(), "apps" | "defaultApp"))
+                let paths: Vec<Vec<Vec<String>>> = fragments
+                    .iter()
+                    .map(|fragment| candidates(fragment, &system, mode.role()))
+                    .collect::<Result<_, _>>()?;
+                let keys: Vec<String> = paths.iter().map(|p| format!("{p:?}")).collect();
+                let mut answers: Vec<Option<Resolved>> = vec![None; fragments.len()];
+                let mut fresh = Vec::new();
+                let mut held: HashMap<Rc<str>, bool> = HashMap::new();
+                for (i, key) in keys.iter().enumerate() {
+                    if let Some(fp) = &flake.fingerprint
+                        && let Some(answer) = ev.answers.get(&(fp.clone(), mode, key.clone()))
+                        && ev.still_valid(answer)
+                    {
+                        answers[i] = Some(answer.clone());
+                        continue;
                     }
-                };
-                nix_value_decref(ev.ctx, value);
-                if let (
-                    Some(key),
-                    Ok(answer @ (Resolved::Build { .. } | Resolved::Raw(_) | Resolved::Run { .. })),
-                ) = (key, &result)
-                {
-                    ev.answers.insert(key, answer.clone());
+                    let candidates = ev
+                        .reusable
+                        .get(&(mode, key.clone()))
+                        .cloned()
+                        .unwrap_or_default();
+                    for (deps, answer) in candidates {
+                        let holds = match held.get(&deps) {
+                            Some(&holds) => holds,
+                            None => {
+                                let holds = ev.deps_hold(flake.locked, &deps);
+                                held.insert(deps.clone(), holds);
+                                holds
+                            }
+                        };
+                        if holds && ev.still_valid(&answer) {
+                            if let Some(fp) = &flake.fingerprint {
+                                ev.answers
+                                    .insert((fp.clone(), mode, key.clone()), answer.clone());
+                            }
+                            answers[i] = Some(answer);
+                            break;
+                        }
+                    }
                 }
-                result
+                let mut found = Vec::new();
+                for (i, path) in paths.iter().enumerate() {
+                    if answers[i].is_some() {
+                        continue;
+                    }
+                    match ev.find(outputs, path)? {
+                        Some((value, schema)) => found.push((i, value, schema)),
+                        None => {
+                            answers[i] =
+                                Some(Resolved::Pass("no such flake output attribute".into()))
+                        }
+                    }
+                }
+                if found.len() > 1 && matches!(mode, Mode::Build) {
+                    ev.force_drv_paths(found.iter().map(|(_, value, _)| *value));
+                }
+                for (i, value, schema) in found {
+                    let result = match mode {
+                        Mode::Build => ev.build_target(value),
+                        Mode::Raw => ev.coerce_to_string(value).map(Resolved::Raw),
+                        Mode::Json => ev.json_of(value),
+                        Mode::Develop => ev.develop_target(value),
+                        Mode::Run => {
+                            ev.run_target(value, matches!(schema.as_str(), "apps" | "defaultApp"))
+                        }
+                    };
+                    nix_value_decref(ev.ctx, value);
+                    let answer = result.unwrap_or_else(Resolved::Pass);
+                    if matches!(
+                        answer,
+                        Resolved::Build { .. } | Resolved::Raw(_) | Resolved::Run { .. }
+                    ) {
+                        fresh.push(i);
+                    }
+                    answers[i] = Some(answer);
+                }
+                let reusable = matches!(mode, Mode::Build | Mode::Develop);
+                let deps: Option<Rc<str>> = if reusable && !fresh.is_empty() {
+                    ev.deps(flake.locked).ok().map(Rc::from)
+                } else {
+                    None
+                };
+                if let (Some(dir), Some(deps)) = (std::env::var_os("PENIX_EVALD_DEPS_DIR"), &deps) {
+                    let _ = std::fs::write(
+                        Path::new(&dir).join(format!("{}.json", now_secs())),
+                        deps.as_bytes(),
+                    );
+                }
+                for i in fresh {
+                    let answer = answers[i].clone().expect("answered");
+                    if let Some(fp) = &flake.fingerprint {
+                        ev.answers
+                            .insert((fp.clone(), mode, keys[i].clone()), answer.clone());
+                    }
+                    if let (Some(deps), Resolved::Build { .. }) = (&deps, &answer) {
+                        let entries = ev.reusable.entry((mode, keys[i].clone())).or_default();
+                        entries.retain(|(d, _)| d != deps);
+                        entries.insert(0, (deps.clone(), answer));
+                        entries.truncate(REUSABLE_PER_KEY);
+                    }
+                }
+                Ok(answers.into_iter().map(|a| a.expect("answered")).collect())
             },
         )
+    }
+
+    /// Starts evaluating the derivations of several targets at once.
+    unsafe fn force_drv_paths(&mut self, values: impl Iterator<Item = *mut nix_value>) {
+        unsafe {
+            let mut drv_paths = Vec::new();
+            for value in values {
+                if let Ok(true) = self.has_attr(value, "drvPath")
+                    && let Ok(attr) = self.attr(value, "drvPath")
+                {
+                    drv_paths.push(attr);
+                }
+            }
+            if nix_values_force_parallel(
+                self.ctx,
+                self.state,
+                drv_paths.as_mut_ptr(),
+                drv_paths.len(),
+            ) != NIX_OK
+            {
+                nix_clear_err(self.ctx);
+            }
+            for attr in drv_paths {
+                nix_value_decref(self.ctx, attr);
+            }
+        }
+    }
+
+    fn deps(&self, locked: *mut nix_locked_flake) -> Result<String, String> {
+        let mut out = String::new();
+        self.check(unsafe {
+            nix_locked_flake_penix_deps(
+                self.ctx,
+                self.fetch_settings,
+                self.state,
+                locked,
+                collect_string,
+                (&mut out as *mut String).cast(),
+            )
+        })?;
+        Ok(out)
+    }
+
+    fn deps_hold(&self, locked: *mut nix_locked_flake, deps: &str) -> bool {
+        let Ok(deps) = cstring(deps) else {
+            return false;
+        };
+        let mut holds = false;
+        let rc = unsafe {
+            nix_locked_flake_penix_deps_hold(
+                self.ctx,
+                self.fetch_settings,
+                self.state,
+                locked,
+                deps.as_ptr(),
+                &mut holds,
+            )
+        };
+        if rc != NIX_OK {
+            unsafe { nix_clear_err(self.ctx) };
+            return false;
+        }
+        holds
     }
 
     fn still_valid(&self, answer: &Resolved) -> bool {
@@ -234,6 +481,7 @@ impl Evaluator {
         cwd: &str,
         installable: &str,
         lock: Lock,
+        overrides: &[(String, String)],
         f: impl FnOnce(&mut Self, *mut nix_value, &str, FlakeInfo) -> Result<T, String>,
     ) -> Result<T, String> {
         unsafe {
@@ -241,7 +489,7 @@ impl Evaluator {
                 self.ctx,
                 self.flake_settings,
             ))?;
-            let result = self.with_flake_flags(flags, cwd, installable, lock, f);
+            let result = self.with_flake_flags(flags, cwd, installable, lock, overrides, f);
             nix_flake_reference_parse_flags_free(flags);
             result
         }
@@ -253,6 +501,7 @@ impl Evaluator {
         cwd: &str,
         installable: &str,
         lock: Lock,
+        overrides: &[(String, String)],
         f: impl FnOnce(&mut Self, *mut nix_value, &str, FlakeInfo) -> Result<T, String>,
     ) -> Result<T, String> {
         unsafe {
@@ -281,6 +530,30 @@ impl Evaluator {
                     Lock::Virtual => nix_flake_lock_flags_set_mode_virtual(self.ctx, lock_flags),
                     Lock::Check => nix_flake_lock_flags_set_mode_check(self.ctx, lock_flags),
                 })?;
+                for (input, flake) in overrides {
+                    let mut reference: *mut nix_flake_reference = ptr::null_mut();
+                    let mut fragment = String::new();
+                    self.check(nix_flake_reference_and_fragment_from_string(
+                        self.ctx,
+                        self.fetch_settings,
+                        self.flake_settings,
+                        flags,
+                        flake.as_ptr().cast(),
+                        flake.len(),
+                        &mut reference,
+                        collect_string,
+                        (&mut fragment as *mut String).cast(),
+                    ))?;
+                    let input = cstring(input)?;
+                    let added = self.check(nix_flake_lock_flags_add_input_override(
+                        self.ctx,
+                        lock_flags,
+                        input.as_ptr(),
+                        reference,
+                    ));
+                    nix_flake_reference_free(reference);
+                    added?;
+                }
                 let locked = self.nonnull(nix_flake_lock(
                     self.ctx,
                     self.fetch_settings,
@@ -325,6 +598,7 @@ impl Evaluator {
                     let info = FlakeInfo {
                         fingerprint: known.then_some(fingerprint),
                         nix_config,
+                        locked,
                     };
                     let result = f(self, outputs, &fragment, info);
                     nix_value_decref(self.ctx, outputs);
@@ -683,6 +957,7 @@ impl Mode {
 struct FlakeInfo {
     fingerprint: Option<String>,
     nix_config: bool,
+    locked: *mut nix_locked_flake,
 }
 
 #[derive(Clone)]
@@ -812,6 +1087,7 @@ fn config_stamp() -> Vec<Option<SystemTime>> {
 fn handle(
     ev: &mut Evaluator,
     stamp: &[Option<SystemTime>],
+    own_settings: &str,
     stream: UnixStream,
 ) -> Result<bool, String> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
@@ -819,14 +1095,15 @@ fn handle(
     let mut line = String::new();
     reader.read_line(&mut line).map_err(|e| e.to_string())?;
     let line = line.trim_end_matches('\n');
-    let fields: Vec<&str> = line.splitn(4, '\t').collect();
+    let fields: Vec<&str> = line.split('\t').collect();
     let mut keep_going = true;
     let reply = match fields.as_slice() {
         ["quit"] => {
             let _ = (&stream).write_all(b"ok\tbye\n");
             return Ok(false);
         }
-        ["eval", cwd, installable] => {
+        ["eval", cwd, installable @ ..] => {
+            let installable = &installable.join("\t");
             let started = Instant::now();
             let result = ev.eval(cwd, installable);
             eprintln!(
@@ -839,11 +1116,7 @@ fn handle(
                 Err(e) => format!("err\t{}\n", e.replace('\n', "\u{1f}")),
             }
         }
-        ["resolve", ..] if config_stamp() != stamp => {
-            keep_going = false;
-            "ok\tpass\tthe Nix configuration changed\n".to_owned()
-        }
-        ["resolve", cwd, mode, installable] => {
+        [request @ ("resolve" | "resolve2"), cwd, mode, rest @ ..] => {
             let mode = match *mode {
                 "build" => Mode::Build,
                 "json" => Mode::Json,
@@ -851,38 +1124,99 @@ fn handle(
                 "run" => Mode::Run,
                 _ => Mode::Raw,
             };
+            let (settings, rest) = if *request == "resolve" {
+                (None, rest)
+            } else {
+                (rest.first().copied(), rest.get(1..).unwrap_or_default())
+            };
+            let (overrides, installables): (Vec<(String, String)>, Vec<String>) =
+                if *request == "resolve" {
+                    (Vec::new(), vec![rest.join("\t")])
+                } else {
+                    let count: usize = rest
+                        .first()
+                        .and_then(|n| n.parse().ok())
+                        .unwrap_or(usize::MAX);
+                    let rest = rest.get(1..).unwrap_or_default();
+                    if count == usize::MAX || rest.len() < 2 * count {
+                        return send(&stream, format!("err\tmalformed request '{line}'\n"), true);
+                    }
+                    let (pairs, installables) = rest.split_at(2 * count);
+                    (
+                        pairs
+                            .chunks(2)
+                            .map(|pair| (pair[0].to_owned(), pair[1].to_owned()))
+                            .collect(),
+                        installables.iter().map(|&i| i.to_owned()).collect(),
+                    )
+                };
             let started = Instant::now();
-            let result = ev.resolve(cwd, mode, installable);
+            let answers = if config_stamp() != stamp {
+                keep_going = false;
+                installables
+                    .iter()
+                    .map(|_| Resolved::Pass("the Nix configuration changed".into()))
+                    .collect()
+            } else if settings.is_some_and(|s| s != own_settings) {
+                installables
+                    .iter()
+                    .map(|_| Resolved::Pass("the evaluator runs with other Nix settings".into()))
+                    .collect()
+            } else {
+                ev.resolve_many(cwd, mode, &overrides, &installables)
+            };
             eprintln!(
-                "penix-evald: resolve {installable} in {:.3} s",
+                "penix-evald: resolve {} in {:.3} s",
+                installables.join(" "),
                 started.elapsed().as_secs_f64()
             );
-            match result {
-                Ok(Resolved::Build { drv, outputs }) => {
-                    format!("ok\tbuild\t{drv}\t{}\n", outputs.join(","))
-                }
-                Ok(Resolved::Raw(value)) => format!("ok\traw\t{}\n", escape(&value)),
-                Ok(Resolved::Run { program, context }) => {
-                    format!(
-                        "ok\trun\t{}\t{}\n",
-                        escape(&program),
-                        escape(&context.join("\n"))
-                    )
-                }
-                Ok(Resolved::Pass(reason)) => format!("ok\tpass\t{}\n", escape(&reason)),
-                Err(e) => format!("ok\tpass\t{}\n", escape(&e)),
-            }
+            answers
+                .iter()
+                .map(|answer| format!("ok\t{}\n", encode(answer)))
+                .collect()
         }
         _ => format!("err\tunknown request '{line}'\n"),
     };
-    (&stream)
-        .write_all(reply.as_bytes())
+    send(&stream, reply, keep_going)
+}
+
+fn send(stream: &UnixStream, text: String, keep_going: bool) -> Result<bool, String> {
+    let mut stream = stream;
+    stream
+        .write_all(text.as_bytes())
         .map_err(|e| e.to_string())?;
     Ok(keep_going)
 }
 
+fn encode(answer: &Resolved) -> String {
+    match answer {
+        Resolved::Build { drv, outputs } => format!("build\t{drv}\t{}", outputs.join(",")),
+        Resolved::Raw(value) => format!("raw\t{}", escape(value)),
+        Resolved::Run { program, context } => {
+            format!("run\t{}\t{}", escape(program), escape(&context.join("\n")))
+        }
+        Resolved::Pass(reason) => format!("pass\t{}", escape(reason)),
+    }
+}
+
+/// The listening socket systemd passed (socket activation), if any.
+fn activated_listener() -> Option<UnixListener> {
+    let pid: u32 = std::env::var("LISTEN_PID").ok()?.parse().ok()?;
+    let fds: u32 = std::env::var("LISTEN_FDS").ok()?.parse().ok()?;
+    if pid != std::process::id() || fds != 1 {
+        return None;
+    }
+    unsafe {
+        std::env::remove_var("LISTEN_PID");
+        std::env::remove_var("LISTEN_FDS");
+        std::env::remove_var("LISTEN_FDNAMES");
+    }
+    Some(unsafe { UnixListener::from_raw_fd(3) })
+}
+
 fn serve(socket: &Path) -> Result<(), String> {
-    if socket.exists() {
+    let activated = activated_listener();
+    if activated.is_none() && socket.exists() {
         if UnixStream::connect(socket).is_ok() {
             return Err(format!(
                 "an evaluator is already listening on {}",
@@ -891,23 +1225,38 @@ fn serve(socket: &Path) -> Result<(), String> {
         }
         std::fs::remove_file(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
     }
+    let own_settings = client::settings_fingerprint();
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let mut config = std::env::var("NIX_CONFIG").unwrap_or_default();
     config.push_str(&format!("\npure-eval = true\neval-cores = {cores}\n"));
     unsafe { std::env::set_var("NIX_CONFIG", config) };
     let stamp = config_stamp();
     let mut ev = Evaluator::new()?;
-    let listener = UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
-    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))
-        .map_err(|e| format!("{}: {e}", socket.display()))?;
+    let owns_socket = activated.is_none();
+    let listener = match activated {
+        Some(listener) => listener,
+        None => {
+            let listener =
+                UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
+            std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("{}: {e}", socket.display()))?;
+            listener
+        }
+    };
+    let idle_exit = std::env::var("PENIX_EVALD_IDLE_EXIT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .map_or(IDLE_EXIT, Duration::from_secs);
     LAST_ACTIVITY.store(now_secs(), Ordering::SeqCst);
     let watched = socket.to_owned();
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(Duration::from_secs(60));
-            if now_secs().saturating_sub(LAST_ACTIVITY.load(Ordering::SeqCst)) > IDLE_EXIT.as_secs()
+            if now_secs().saturating_sub(LAST_ACTIVITY.load(Ordering::SeqCst)) > idle_exit.as_secs()
             {
-                let _ = std::fs::remove_file(&watched);
+                if owns_socket {
+                    let _ = std::fs::remove_file(&watched);
+                }
                 unsafe { libc::_exit(0) };
             }
         }
@@ -916,7 +1265,7 @@ fn serve(socket: &Path) -> Result<(), String> {
     for stream in listener.incoming() {
         LAST_ACTIVITY.store(now_secs(), Ordering::SeqCst);
         let keep_going = match stream {
-            Ok(stream) => handle(&mut ev, &stamp, stream).unwrap_or_else(|e| {
+            Ok(stream) => handle(&mut ev, &stamp, &own_settings, stream).unwrap_or_else(|e| {
                 eprintln!("penix-evald: {e}");
                 true
             }),
@@ -930,7 +1279,9 @@ fn serve(socket: &Path) -> Result<(), String> {
             break;
         }
     }
-    let _ = std::fs::remove_file(socket);
+    if owns_socket {
+        let _ = std::fs::remove_file(socket);
+    }
     unsafe { libc::_exit(0) }
 }
 

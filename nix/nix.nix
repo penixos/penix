@@ -14,6 +14,7 @@ let
     ./patches/prefetch-substituter-info.patch
     ./patches/penix-identity-primop.patch
     ./patches/parallel-eval-by-default.patch
+    ./patches/reuse-unchanged-answers.patch
   ];
 
   withoutSentry = old: {

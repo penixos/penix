@@ -44,6 +44,11 @@ penixos
 
   darwinModules.fast = import ../darwin/fast.nix { penixPackages = self.packages; };
 
+  nixosModules = penixos.nixosModules // {
+    fast = import ../nixos/fast.nix;
+    evaluator = import ../nixos/evaluator.nix { penixPackages = self.packages; };
+  };
+
   packages = forAllSystems (
     system:
     let

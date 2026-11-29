@@ -5,7 +5,57 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// Where a system service (penix's NixOS module) listens for a user.
+pub fn service_socket_path() -> PathBuf {
+    let uid = unsafe { libc::getuid() };
+    let entry = unsafe { libc::getpwuid(uid) };
+    let name = if entry.is_null() {
+        uid.to_string()
+    } else {
+        unsafe { std::ffi::CStr::from_ptr((*entry).pw_name) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    PathBuf::from(format!("/run/penix-evald/{name}.sock"))
+}
+
+/// Identifies the Nix settings this process gets from its environment: the
+/// contents of the user configuration files and NIX_CONFIG. An evaluator
+/// answers only callers whose settings match its own, whatever the paths.
+pub fn settings_fingerprint() -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |bytes: &[u8]| {
+        for &b in bytes.iter().chain(b"\0") {
+            hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    feed(std::env::var("NIX_CONFIG").unwrap_or_default().as_bytes());
+    let files: Vec<PathBuf> = match std::env::var_os("NIX_USER_CONF_FILES") {
+        Some(files) => std::env::split_paths(&files).collect(),
+        None => std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".config")))
+            .map(|dir| vec![dir.join("nix/nix.conf")])
+            .unwrap_or_default(),
+    };
+    for file in files {
+        feed(&std::fs::read(file).unwrap_or_default());
+    }
+    feed(std::env::var("NIX_CONF_DIR").unwrap_or_default().as_bytes());
+    format!("{hash:016x}")
+}
+
 pub fn socket_path() -> PathBuf {
+    let service = service_socket_path();
+    if service.exists() {
+        service
+    } else {
+        own_socket_path()
+    }
+}
+
+/// Where an evaluator this user starts itself listens.
+fn own_socket_path() -> PathBuf {
     const MAX_SOCKET_PATH: usize = 100;
     let uid = unsafe { libc::getuid() };
     let name = format!("penix-evald-{uid}.sock");
@@ -60,6 +110,9 @@ fn server_executable() -> Result<PathBuf, String> {
 fn connect_or_spawn(socket: &Path) -> Result<UnixStream, String> {
     if let Ok(stream) = UnixStream::connect(socket) {
         return Ok(stream);
+    }
+    if socket == service_socket_path() {
+        return connect_or_spawn(&own_socket_path());
     }
     let log_path = socket.with_extension("log");
     let log =
@@ -130,18 +183,72 @@ pub enum Resolved {
 }
 
 pub fn resolve(mode: &str, installable: &str) -> Resolved {
+    resolve_many(mode, &[], &[installable])
+        .pop()
+        .unwrap_or_else(|| Resolved::Pass("no answer".into()))
+}
+
+/// Resolves several installables of one command at once, with the
+/// `--override-input` pairs it was given. Always one answer per installable.
+pub fn resolve_many(
+    mode: &str,
+    overrides: &[(&str, &str)],
+    installables: &[&str],
+) -> Vec<Resolved> {
+    let pass = |reason: String| {
+        installables
+            .iter()
+            .map(|_| Resolved::Pass(reason.clone()))
+            .collect()
+    };
     let Ok(cwd) = std::env::current_dir() else {
-        return Resolved::Pass("no working directory".into());
+        return pass("no working directory".into());
     };
-    let line = format!(
-        "resolve\t{}\t{mode}\t{installable}\n",
-        cwd.to_string_lossy()
+    let mut line = format!(
+        "resolve2\t{}\t{mode}\t{}\t{}",
+        cwd.to_string_lossy(),
+        settings_fingerprint(),
+        overrides.len()
     );
-    let reply = match request(&socket_path(), &line) {
+    for (input, flake) in overrides {
+        line.push_str(&format!("\t{input}\t{flake}"));
+    }
+    for installable in installables {
+        line.push_str(&format!("\t{installable}"));
+    }
+    if line.contains('\n') {
+        return pass("an argument contains a newline".into());
+    }
+    line.push('\n');
+    let reply = match request_lines(&socket_path(), &line) {
         Ok(reply) => reply,
-        Err(e) => return Resolved::Pass(e),
+        Err(e) => return pass(e),
     };
-    Resolved::decode(&reply)
+    let answers: Vec<Resolved> = reply.iter().map(|line| Resolved::decode(line)).collect();
+    if answers.len() == installables.len() {
+        answers
+    } else {
+        pass("the evaluator gave the wrong number of answers".into())
+    }
+}
+
+fn request_lines(socket: &Path, line: &str) -> Result<Vec<String>, String> {
+    let mut stream = connect_or_spawn(socket)?;
+    stream
+        .write_all(line.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let mut reply = String::new();
+    stream
+        .read_to_string(&mut reply)
+        .map_err(|e| e.to_string())?;
+    reply
+        .lines()
+        .map(|line| match line.split_once('\t') {
+            Some(("ok", value)) => Ok(value.to_owned()),
+            Some(("err", message)) => Err(message.replace('\u{1f}', "\n")),
+            _ => Err(format!("unexpected reply from the evaluator: '{line}'")),
+        })
+        .collect()
 }
 
 impl Resolved {

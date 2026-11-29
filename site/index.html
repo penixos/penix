@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>penix: a faster Nix, and PenixOS</title>
+<meta name="description" content="penix is Determinate's Nix with a resident evaluator, shared package sets and batched binary cache queries, and every .drv stays identical to upstream. PenixOS is built on it.">
+<link rel="canonical" href="https://penix.dev/">
+<meta name="theme-color" content="#08090b">
+<meta name="color-scheme" content="dark">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="penix">
+<meta property="og:url" content="https://penix.dev/">
+<meta property="og:title" content="penix: a faster Nix, and PenixOS">
+<meta property="og:description" content="A Nix that remembers what it has already evaluated, checked against upstream so every .drv stays byte-identical.">
+<meta property="og:image" content="https://penix.dev/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The word penix drawn by a swarm of glowing ASCII characters on a dark background.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="penix: a faster Nix, and PenixOS">
+<meta name="twitter:description" content="A Nix that remembers what it has already evaluated, checked against upstream so every .drv stays byte-identical.">
+<meta name="twitter:image" content="https://penix.dev/og.png">
+<meta name="twitter:image:alt" content="The word penix drawn by a swarm of glowing ASCII characters on a dark background.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preload" href="fonts/newsreader-italic.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/newsreader.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css?v=__V__">
+<script type="module" src="swarm.js?v=__V__"></script>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"penix","alternateName":"PerformantNix","description":"A faster Nix built on Determinate's nix-src, with a resident evaluator, shared package sets and batched binary cache queries, plus PenixOS, a minimal NixOS built on it.","url":"https://penix.dev/","codeRepository":"https://github.com/penixos/penix","programmingLanguage":["Nix","Rust","C++"],"license":"https://spdx.org/licenses/LGPL-2.1-or-later.html"}
+</script>
+</head>
+<body>
+<div class="sky" aria-hidden="true"></div>
+
+<header class="top">
+  <a href="./" aria-current="page" data-calm>penix</a>
+  <nav aria-label="Site" data-calm>
+    <a href="docs/">docs</a>
+    <a href="https://github.com/penixos/penix">source</a>
+  </nav>
+</header>
+
+<main>
+  <section class="hero" data-form="1">
+    <div class="stage"></div>
+    <div class="lede" data-calm>
+      <h1>penix is a faster Nix that remembers what it has already evaluated.</h1>
+      <p>It is Determinate's Nix with a resident evaluator that keeps flake inputs and package sets warm between commands, and a store that asks the binary cache about a whole build at once. An oracle checks every patch against upstream Nix, so each <code>.drv</code> stays byte-identical and cache.nixos.org keeps serving your builds.</p>
+      <div class="actions">
+        <a class="button" href="docs/">Read the docs</a>
+        <button class="copy" type="button" data-copy="nix shell github:penixos/penix" aria-label="Copy the command nix shell github:penixos/penix"><code>nix shell github:penixos/penix</code></button>
+      </div>
+    </div>
+  </section>
+
+  <section class="act" data-form="2" aria-labelledby="evaluator">
+    <div class="stage"></div>
+    <div class="text" data-calm>
+      <p class="kicker">01 &middot; the evaluator</p>
+      <h2 id="evaluator">Your package set stays evaluated between commands.</h2>
+      <p>Plain Nix starts every command from nothing: it parses nixpkgs, evaluates the package set and throws the result away when it exits. penix's <code>nix</code> hands builds and evaluations to <code>penix-evald</code>, a resident evaluator that keeps unchanged flake inputs and package sets in memory, so after an edit it evaluates your configuration again without evaluating nixpkgs again.</p>
+      <table class="numbers">
+        <thead><tr><th scope="col">after an edit</th><th scope="col">nix</th><th scope="col">penix</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">PenixOS system, <code>nix build --dry-run</code></th><td>5.17 s</td><td class="us">1.78 s</td></tr>
+          <tr><th scope="row">small NixOS config, <code>penix.lib.nixosSystem</code></th><td>3.7 s</td><td class="us">0.8 s</td></tr>
+          <tr><th scope="row">nix-darwin with home-manager, <code>darwin-rebuild</code></th><td>22.3 s</td><td class="us">7.5 s</td></tr>
+        </tbody>
+      </table>
+      <p class="note">Medians of five runs on an aarch64-darwin laptop. The nix-darwin row compares against upstream Nix 2.34.9 and the others against plain <code>nix</code>.</p>
+    </div>
+  </section>
+
+  <section class="act flip" data-form="3" aria-labelledby="carry">
+    <div class="stage"></div>
+    <div class="text" data-calm>
+      <p class="kicker">02 &middot; answers carry over</p>
+      <h2 id="carry">A commit that touches nothing you depend on costs almost nothing.</h2>
+      <p>A new commit changes a flake's fingerprint, which would normally throw away every cached answer. penix records each file, directory listing and piece of metadata an evaluation reads, replays those reads against the next revision, and reuses the answer when they all match.</p>
+      <p>In a flake with three NixOS hosts, building one host after a commit that only touched another host's files takes 0.45&nbsp;s, while a change to its own settings is evaluated as usual in 3.6&nbsp;s.</p>
+    </div>
+  </section>
+
+  <section class="act" data-form="4" aria-labelledby="oracle">
+    <div class="stage"></div>
+    <div class="text" data-calm>
+      <p class="kicker">03 &middot; the oracle</p>
+      <h2 id="oracle">Every derivation stays byte-identical to upstream Nix.</h2>
+      <p>Speed that breaks the binary cache is not worth having, so an oracle evaluates nixpkgs with upstream Nix and with penix side by side and compares every <code>.drv</code> and output path, along with the toplevel of three NixOS systems. The last full run found no differences, and penix needed about a fifth less CPU time to get there.</p>
+      <table class="numbers">
+        <thead><tr><th scope="col">system</th><th scope="col">packages</th><th scope="col">mismatches</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">x86_64-linux</th><td>80,082</td><td class="us">0</td></tr>
+          <tr><th scope="row">aarch64-linux</th><td>77,313</td><td class="us">0</td></tr>
+          <tr><th scope="row">aarch64-darwin</th><td>64,245</td><td class="us">0</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="act flip" data-form="5" aria-labelledby="cache">
+    <div class="stage"></div>
+    <div class="text" data-calm>
+      <p class="kicker">04 &middot; the binary cache</p>
+      <h2 id="cache">penix asks the binary cache about a whole build at once.</h2>
+      <p>Nix only learns a derivation's inputs after the cache has answered about the derivation itself, so it asks one dependency level at a time, and each question to cache.nixos.org can take hundreds of milliseconds. penix walks the build first and asks about every missing output together, up to 32 requests at a time, which took a chain of six tiny builds from about 1.5&nbsp;s to 0.6&nbsp;s.</p>
+    </div>
+  </section>
+
+  <section class="act" data-form="6" aria-labelledby="penixos">
+    <div class="stage"></div>
+    <div class="text" data-calm>
+      <p class="kicker">05 &middot; penixos</p>
+      <h2 id="penixos">PenixOS boots straight into Hyprland with Claude Code running in its own configuration.</h2>
+      <p>PenixOS is a minimal NixOS built on penix. It leaves out what slows evaluation and switching, such as documentation, installer tools and the shell script that links systemd units, and logs you into a terminal running Claude Code in <code>/etc/penixos</code>, the flake the system is rebuilt from.</p>
+      <p>You describe a change, Claude edits the flake and applies it with <code>penixos-rebuild</code>, and every earlier generation stays in the boot menu. It installs from a prebuilt disk image, so the installer evaluates and copies nothing.</p>
+    </div>
+  </section>
+
+  <section class="act flip coda" data-form="7" aria-labelledby="try">
+    <div class="stage"></div>
+    <div class="text" data-calm>
+      <h2 id="try">You can try penix on any flake without touching your system.</h2>
+<pre><code><span>$</span> nix shell github:penixos/penix
+<span>$</span> nix build .#your-package</code></pre>
+      <p>There is no binary cache for penix yet, so the first run compiles Nix, which takes a while. To make it your system's Nix, set <code>nix.package</code> on NixOS or nix-darwin; the docs also cover shared package sets, evaluators for CI and PenixOS itself.</p>
+      <div class="actions">
+        <a class="button" href="docs/">Read the docs</a>
+        <a class="button ghost" href="https://github.com/penixos/penix">Browse the source</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer data-calm>
+  <p>penix is free software under the LGPL 2.1 or later, built on Determinate Systems' nix-src. It is not affiliated with Determinate Systems or the NixOS Foundation.</p>
+  <nav aria-label="Footer">
+    <a href="docs/">docs</a>
+    <a href="https://github.com/penixos/penix">source</a>
+  </nav>
+</footer>
+
+<p class="caption" aria-hidden="true"></p>
+</body>
+</html>

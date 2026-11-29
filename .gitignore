@@ -2,3 +2,5 @@
 /penix-harness-out
 result
 result-*
+/site/swarm/target
+/site/swarm.wasm

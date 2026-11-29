@@ -1,0 +1,39 @@
+# Builds site/, the WebAssembly swarm included, and publishes it to GitHub
+# Pages at penix.dev. It runs on the GitHub mirror when main changes the site.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths: ['site/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the swarm
+        run: rustup target add wasm32-unknown-unknown && site/build.sh
+      - name: Version asset URLs and drop the sources
+        run: |
+          sed -i "s/__V__/${GITHUB_SHA::8}/g" site/*.html site/docs/*.html
+          rm -rf site/swarm site/build.sh
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v5

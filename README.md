@@ -33,6 +33,10 @@ PenixOS: `lib.penixos.nixosSystem { system; modules; }`, with the modules
 `penixos-installer` build an installable disk image and the ISO that writes it.
 `penixos-rebuild` rebuilds a PenixOS machine from `/etc/penixos`.
 
+[penix.dev](https://penix.dev) is `site/`: static pages over an ASCII swarm that
+`site/swarm/` draws in WebAssembly (`site/build.sh` builds it), published to
+GitHub Pages by `.github/workflows/pages.yml`.
+
 Decisions and measurements: [doc/design.md](doc/design.md),
 [doc/research.md](doc/research.md), [doc/phase1.md](doc/phase1.md),
 [doc/phase2.md](doc/phase2.md), [doc/phase3.md](doc/phase3.md),

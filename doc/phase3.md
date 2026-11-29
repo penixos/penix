@@ -73,7 +73,7 @@ escapes, path values, missing attributes and a `nixConfig` flake.
 `darwin-rebuild` runs `nix --extra-experimental-features 'nix-command flakes'
 build --json -- FLAKE#…system`; the front end accepts that experimental-features
 flag when it names only `nix-command` and `flakes`, which the evaluator has on,
-and a `--` before the one installable. A nix-darwin configuration (darwin-core,
+and a `--` before the one installable. A nix-darwin configuration (with
 home-manager), that exact command after an edit that changes the system,
 penix's daemon in every case:
 

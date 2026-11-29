@@ -75,6 +75,7 @@ penixos
     // lib.optionalAttrs (lib.hasSuffix "-linux" system) {
       penixos-image = (penixos.lib.penixos.imageSystem system).config.system.build.image;
       penixos-installer = (penixos.lib.penixos.installerSystem system).config.system.build.isoImage;
+      inherit (penixos.lib.penixos.bare system) image;
     }
   );
 

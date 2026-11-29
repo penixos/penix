@@ -13,7 +13,7 @@ let
     }:
     penixLib.sharedPkgs {
       inherit nixpkgs system;
-      config.allowUnfreePackages = [ "claude-code" ] ++ unfree;
+      config.allowUnfreePackages = unfree;
     };
 
   nixosSystem =
@@ -39,7 +39,6 @@ let
     slim = ./modules/slim.nix;
     fast = ./modules/fast.nix;
     desktop = ./modules/desktop.nix;
-    claude = ./modules/claude.nix;
     image = ./modules/image.nix;
     installer = ./modules/installer.nix;
     cache = ./modules/cache.nix;
@@ -48,7 +47,6 @@ let
         slim
         fast
         desktop
-        claude
         cache
       ];
     };
@@ -177,6 +175,13 @@ let
       }
     ];
   };
+
+  bare =
+    system:
+    let
+      pkgs = pkgsFor { inherit system; };
+    in
+    import ./bare { inherit lib pkgs; } (import ./bare/desktop.nix pkgs);
 in
 {
   lib.penixos = {
@@ -187,6 +192,7 @@ in
       installerSystem
       configTemplate
       checks
+      bare
       ;
   };
 
@@ -195,7 +201,6 @@ in
     penixos-slim = nixosModules.slim;
     penixos-fast = nixosModules.fast;
     penixos-desktop = nixosModules.desktop;
-    penixos-claude = nixosModules.claude;
     penixos-image = nixosModules.image;
     penixos-installer = nixosModules.installer;
     penixos-cache = nixosModules.cache;

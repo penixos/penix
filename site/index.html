@@ -114,9 +114,9 @@
     <div class="stage"></div>
     <div class="text" data-calm>
       <p class="kicker">05 &middot; penixos</p>
-      <h2 id="penixos">PenixOS boots straight into Hyprland with Claude Code running in its own configuration.</h2>
-      <p>PenixOS is a minimal NixOS built on penix. It leaves out what slows evaluation and switching, such as documentation, installer tools and the shell script that links systemd units, and logs you into a terminal running Claude Code in <code>/etc/penixos</code>, the flake the system is rebuilt from.</p>
-      <p>You describe a change, Claude edits the flake and applies it with <code>penixos-rebuild</code>, and every earlier generation stays in the boot menu. It installs from a prebuilt disk image, so the installer evaluates and copies nothing.</p>
+      <h2 id="penixos">PenixOS boots straight into Hyprland, and every change is one rebuild away.</h2>
+      <p>PenixOS is a minimal NixOS built on penix. It leaves out what slows evaluation and switching, such as documentation, installer tools and the shell script that links systemd units, and logs you straight into Hyprland. The system is rebuilt from the flake in <code>/etc/penixos</code>.</p>
+      <p>You edit the flake and apply it with <code>penixos-rebuild</code>, and every earlier generation stays in the boot menu. It installs from a prebuilt disk image, so the installer evaluates and copies nothing.</p>
     </div>
   </section>
 

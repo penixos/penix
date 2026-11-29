@@ -136,7 +136,7 @@ nix build .#your-package</code></pre>
 <pre><code>nixosConfigurations.machine = penix.lib.nixosSystem {
   inherit nixpkgs;
   system = "x86_64-linux";
-  config.allowUnfreePackages = [ "claude-code" ];
+  config.allowUnfreePackages = [ "steam" ];
   modules = [ ./configuration.nix ];
 };</code></pre>
       <p>It takes <code>nixpkgs</code> (penix's pinned nixpkgs when left out), <code>system</code>, <code>config</code>, <code>overlays</code>, <code>modules</code> and <code>specialArgs</code>. Keep <code>config</code> to data, for example an allow-list of unfree packages rather than a predicate function. A module that sets <code>nixpkgs.config</code> fails NixOS's own assertion instead of being ignored, so move that configuration into <code>config</code>.</p>
@@ -220,22 +220,21 @@ nix build .#your-package</code></pre>
 
     <section aria-labelledby="penixos">
       <h2 id="penixos">PenixOS</h2>
-      <p>PenixOS is a minimal NixOS built on penix. It boots into Hyprland, logged in as a single user, with a terminal running Claude Code in <code>/etc/penixos</code>, the git repository that holds the flake the system is rebuilt from.</p>
+      <p>PenixOS is a minimal NixOS built on penix. It boots into Hyprland, logged in as a single user. <code>/etc/penixos</code> is the git repository that holds the flake the system is rebuilt from.</p>
 <pre><code>nixosConfigurations.box = penix.lib.penixos.nixosSystem {
   system = "x86_64-linux";
   modules = [ ./hardware-configuration.nix ./host.nix ];
 };</code></pre>
-      <p><code>lib.penixos.nixosSystem { system, modules, unfree ? [ ] }</code> uses penix's Nix and a read-only package set shared with the evaluator, which allows <code>claude-code</code> as unfree, plus any names you add to <code>unfree</code>. It imports <code>nixosModules.penixos</code>.</p>
+      <p><code>lib.penixos.nixosSystem { system, modules, unfree ? [ ] }</code> uses penix's Nix and a read-only package set shared with the evaluator, which allows the unfree packages you name in <code>unfree</code>. It imports <code>nixosModules.penixos</code>.</p>
 
       <h3>Modules</h3>
       <table>
         <tbody>
-          <tr><th scope="row"><code>penixos</code></th><td>The slim, fast, desktop, claude and cache modules together.</td></tr>
+          <tr><th scope="row"><code>penixos</code></th><td>The slim, fast, desktop and cache modules together.</td></tr>
           <tr><th scope="row"><code>penixos-slim</code></th><td>Turns off documentation and the NixOS manual, default fonts, speech-dispatcher, containers, the installer tools, command-not-found, the default packages and channels.</td></tr>
           <tr><th scope="row"><code>penixos-fast</code></th><td><code>nixosModules.fast</code>, plus the <code>/etc</code> overlay, userborn, <code>nixos-init</code>, nftables, a boot menu timeout of 0 and no <code>NetworkManager-wait-online</code>.</td></tr>
-          <tr><th scope="row"><code>penixos-desktop</code></th><td>Hyprland started by greetd for the desktop user, PipeWire, NetworkManager, the terminal and Claude Code.</td></tr>
-          <tr><th scope="row"><code>penixos-claude</code></th><td>Claude Code's managed settings and instructions for the configuration directory, and passwordless <code>sudo penixos-rebuild</code>.</td></tr>
-          <tr><th scope="row"><code>penixos-cache</code></th><td>Trusts penix's binary cache once it is published.</td></tr>
+          <tr><th scope="row"><code>penixos-desktop</code></th><td>Hyprland started by greetd for the desktop user, PipeWire, NetworkManager and the terminal.</td></tr>
+          <tr><th scope="row"><code>penixos-cache</code></th><td>Trusts penix's binary cache, <code>https://cache.penix.dev</code>, so penix's Nix is downloaded rather than compiled.</td></tr>
           <tr><th scope="row"><code>penixos-image</code></th><td>A GPT disk image with systemd-boot and a unified kernel image, whose root partition grows to fill the disk on first boot.</td></tr>
           <tr><th scope="row"><code>penixos-installer</code></th><td>A minimal ISO that carries the image and <code>penixos-install</code>.</td></tr>
         </tbody>
@@ -247,14 +246,12 @@ nix build .#your-package</code></pre>
         <tbody>
           <tr><th scope="row"><code>penixos.user</code></th><td><code>"penix"</code></td></tr>
           <tr><th scope="row"><code>penixos.terminal</code></th><td><code>pkgs.foot</code></td></tr>
-          <tr><th scope="row"><code>penixos.claude.configDirectory</code></th><td><code>"/etc/penixos"</code></td></tr>
-          <tr><th scope="row"><code>penixos.claude.passwordlessRebuild</code></th><td><code>true</code></td></tr>
+          <tr><th scope="row"><code>penixos.image.configDirectory</code></th><td><code>"/etc/penixos"</code></td></tr>
           <tr><th scope="row"><code>penixos.compiledUnits</code></th><td><code>true</code></td></tr>
           <tr><th scope="row"><code>penixos.skipUnchangedUserSwitch</code></th><td><code>true</code></td></tr>
-          <tr><th scope="row"><code>penixos.cache.url</code></th><td><code>null</code></td></tr>
+          <tr><th scope="row"><code>penixos.cache.url</code></th><td><code>"https://cache.penix.dev"</code></td></tr>
         </tbody>
       </table>
-      <p>Passwordless rebuilds let Claude Code apply its own changes, and they make the desktop user root-equivalent; set <code>penixos.claude.passwordlessRebuild = false</code> to require a password.</p>
 
       <h3>Rebuilding</h3>
 <pre><code>usage: penixos-rebuild &lt;action&gt; [--flake REF] [--host NAME]
@@ -271,8 +268,6 @@ nix build .#your-package</code></pre>
 <pre><code>nix build github:penixos/penix#penixos-installer</code></pre>
       <p>On an x86_64 or aarch64 Linux machine this builds the installer ISO. Boot it and run <code>penixos-install [--disk DEVICE] [--yes] [--poweroff]</code>, which writes the image to the disk and moves the backup GPT to its end, so nothing is evaluated or copied at install time. On first boot the system seeds <code>/etc/penixos</code> with its flake, owned by the desktop user. Building the image needs several gigabytes of scratch space, so a very small builder can't do it.</p>
 
-      <h3>Claude Code</h3>
-      <p><code>/etc/claude-code/managed-settings.json</code> lets Claude Code read and edit the configuration directory, run <code>sudo penixos-rebuild</code>, commit with git and run <code>nix eval</code> and <code>nix flake</code>. <code>/etc/claude-code/CLAUDE.md</code> explains the loop: try a change with <code>penixos-rebuild test</code>, keep it with <code>switch</code>, commit it, and go back with <code>rollback</code> if something breaks, since every older generation is also in the boot menu.</p>
     </section>
 
     <section aria-labelledby="checks">

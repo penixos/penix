@@ -11,12 +11,17 @@ let
   efiArch = config.nixpkgs.hostPlatform.efiArch;
   toplevel = config.system.build.toplevel;
   registration = pkgs.closureInfo { rootPaths = [ toplevel ]; };
-  dir = config.penixos.claude.configDirectory;
+  dir = cfg.configDirectory;
 in
 {
   imports = [ (modulesPath + "/image/repart.nix") ];
 
   options.penixos.image = {
+    configDirectory = mkOption {
+      type = types.str;
+      default = "/etc/penixos";
+      description = "Git repository holding this system's configuration flake, created on first boot from configTemplate.";
+    };
     configTemplate = mkOption {
       type = types.nullOr types.package;
       default = null;

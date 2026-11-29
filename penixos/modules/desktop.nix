@@ -19,7 +19,7 @@ in
       type = types.package;
       default = pkgs.foot;
       defaultText = lib.literalExpression "pkgs.foot";
-      description = "Terminal that Hyprland starts on login, running Claude Code.";
+      description = "The desktop's terminal.";
     };
   };
 
@@ -40,12 +40,8 @@ in
     fonts.packages = [ pkgs.dejavu_fonts ];
     environment.systemPackages = [
       cfg.terminal
-      pkgs.claude-code
       pkgs.git
     ];
-    environment.etc."xdg/hypr/hyprland.conf".text = ''
-      exec-once = ${lib.getExe cfg.terminal} ${pkgs.runtimeShell} -c 'cd ${config.penixos.claude.configDirectory} && exec ${lib.getExe pkgs.claude-code}'
-    '';
     users.users.${cfg.user} = {
       isNormalUser = true;
       extraGroups = [

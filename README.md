@@ -1,7 +1,6 @@
 # penix
 
-A faster Nix, and PenixOS: a minimal NixOS that boots into Hyprland with a
-terminal running Claude Code.
+A faster Nix, and PenixOS: a minimal OS that boots straight into Hyprland.
 
 penix builds Determinate's Nix (`nix-src`, a flake input) with its own patches.
 Its `nix` hands flake builds and raw evaluations to a resident evaluator,
@@ -29,13 +28,34 @@ its package set when `config` is plain data.
 
 PenixOS: `lib.penixos.nixosSystem { system; modules; }`, with the modules
 `nixosModules.penixos` (all of the below), `penixos-slim`, `penixos-fast`,
-`penixos-desktop`, `penixos-claude` and `penixos-cache`; `penixos-image` and
+`penixos-desktop` and `penixos-cache`; `penixos-image` and
 `penixos-installer` build an installable disk image and the ISO that writes it.
 `penixos-rebuild` rebuilds a PenixOS machine from `/etc/penixos`.
 
 [penix.dev](https://penix.dev) is `site/`: static pages over an ASCII swarm that
 `site/swarm/` draws in WebAssembly (`site/build.sh` builds it), published to
 GitHub Pages by `.github/workflows/pages.yml`.
+
+Bare PenixOS (`penixos/bare/`) drops the NixOS module system and systemd: the
+whole OS is one attrset ([desktop.nix](penixos/bare/desktop.nix)), booted as a
+unified kernel image, a busybox-only initrd and busybox init, with the store as
+a squashfs partition. To put it on a USB stick (UEFI, Secure Boot off; nothing
+persists between boots yet):
+
+```
+nix build .#packages.x86_64-linux.image   or aarch64-linux
+penixos/flash.sh                          list external disks
+penixos/flash.sh result disk4             write it (macOS disk4, Linux sdb)
+penixos/vm.sh [IMAGE]                     or try it in QEMU/KVM on x86_64 Linux;
+                                          without IMAGE it downloads the latest one
+```
+
+It boots into Hyprland set up like Omarchy: its keybindings (SUPER + K lists
+them), a top bar, LibreWolf, and web apps (SUPER + SHIFT + Y for YouTube, A for
+ChatGPT, ...) that each get their own LibreWolf profile. Wired networks connect
+on their own; for Wi-Fi press SUPER + CTRL + N. The welcome notification says how many
+seconds after the kernel started the desktop was ready; `dmesg | grep penix:`
+shows each boot stage.
 
 Decisions and measurements: [doc/design.md](doc/design.md),
 [doc/research.md](doc/research.md), [doc/phase1.md](doc/phase1.md),

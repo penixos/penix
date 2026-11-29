@@ -301,6 +301,10 @@ current system). The public key is in `nix/cache.nix`; PenixOS trusts it once
 `penixos.cache.url` is set. `nix copy` copies whole closures, so the directory
 also holds paths cache.nixos.org has; clients still ask cache.nixos.org first.
 
+The cache is published at https://cache.penix.dev (key `penix-cache-2`), with
+x86_64-linux builds of those three packages and of bare PenixOS's `image`.
+`/images/penixos-x86_64.img.zst` there is the raw image `penixos/vm.sh` downloads.
+
 ## PenixOS fixes found by running it
 
 - `penixos-rebuild` run as root on `/etc/penixos` failed: libgit2 refuses a

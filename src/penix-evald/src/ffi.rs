@@ -25,8 +25,10 @@ opaque!(
 
 pub type nix_err = c_int;
 pub const NIX_OK: nix_err = 0;
+pub const NIX_TYPE_INT: c_int = 1;
 pub const NIX_TYPE_BOOL: c_int = 3;
 pub const NIX_TYPE_STRING: c_int = 4;
+pub const NIX_TYPE_NULL: c_int = 6;
 pub const NIX_TYPE_ATTRS: c_int = 7;
 pub const NIX_TYPE_LIST: c_int = 8;
 
@@ -196,6 +198,7 @@ unsafe extern "C" {
     ) -> bool;
     pub fn nix_get_type(context: *mut nix_c_context, value: *const nix_value) -> c_int;
     pub fn nix_get_bool(context: *mut nix_c_context, value: *const nix_value) -> bool;
+    pub fn nix_get_int(context: *mut nix_c_context, value: *const nix_value) -> i64;
     pub fn nix_get_list_size(context: *mut nix_c_context, value: *const nix_value) -> c_uint;
     pub fn nix_get_list_byidx(
         context: *mut nix_c_context,

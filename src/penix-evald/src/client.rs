@@ -19,6 +19,42 @@ pub fn service_socket_path() -> PathBuf {
     PathBuf::from(format!("/run/penix-evald/{name}.sock"))
 }
 
+/// Settings that never change what an evaluation returns:
+/// they only shape fetching and building, which the real nix still does.
+pub const NEUTRAL_SETTINGS: &[&str] = &[
+    "connect-timeout",
+    "stalled-download-timeout",
+    "download-attempts",
+    "http-connections",
+    "max-jobs",
+    "cores",
+    "max-silent-time",
+    "timeout",
+    "fallback",
+    "keep-going",
+    "keep-failed",
+    "builders",
+    "builders-use-substitutes",
+    "log-lines",
+];
+
+/// The setting a `nix.conf` line sets, if it sets one.
+fn setting_name(line: &str) -> Option<&str> {
+    let line = line.split('#').next().unwrap_or_default().trim();
+    if line.is_empty() {
+        return None;
+    }
+    Some(line.split('=').next().unwrap_or_default().trim())
+}
+
+/// Whether NIX_CONFIG sets only settings in NEUTRAL_SETTINGS.
+pub fn neutral_config(config: &str) -> bool {
+    config
+        .lines()
+        .filter_map(setting_name)
+        .all(|name| NEUTRAL_SETTINGS.contains(&name))
+}
+
 /// HOME, or the passwd entry's home when it is unset, as Nix finds it.
 fn home_dir() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("HOME") {
@@ -43,7 +79,12 @@ pub fn settings_fingerprint() -> String {
             hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
         }
     };
-    feed(std::env::var("NIX_CONFIG").unwrap_or_default().as_bytes());
+    let config = std::env::var("NIX_CONFIG").unwrap_or_default();
+    for line in config.lines() {
+        if setting_name(line).is_some_and(|name| !NEUTRAL_SETTINGS.contains(&name)) {
+            feed(line.trim().as_bytes());
+        }
+    }
     let files: Vec<PathBuf> = match std::env::var_os("NIX_USER_CONF_FILES") {
         Some(files) => std::env::split_paths(&files).collect(),
         None => std::env::var_os("XDG_CONFIG_HOME")
@@ -323,4 +364,17 @@ fn unescape(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::neutral_config;
+
+    #[test]
+    fn only_build_settings_are_neutral() {
+        assert!(neutral_config(""));
+        assert!(neutral_config("\nmax-jobs = 4\ncores = 8\n# note\n"));
+        assert!(!neutral_config("max-jobs = 4\npure-eval = false"));
+        assert!(!neutral_config("allow-import-from-derivation = false"));
+    }
 }

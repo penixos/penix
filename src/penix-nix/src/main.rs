@@ -36,24 +36,6 @@ const COMMON_SWITCHES: &[&str] = &[
     "--no-update-lock-file",
 ];
 const COMMON_OPTIONS: &[&str] = &["--log-format"];
-/// Settings `--option` may set without changing what an evaluation returns:
-/// they only shape fetching and building, which the real nix still does.
-const NEUTRAL_SETTINGS: &[&str] = &[
-    "connect-timeout",
-    "stalled-download-timeout",
-    "download-attempts",
-    "http-connections",
-    "max-jobs",
-    "cores",
-    "max-silent-time",
-    "timeout",
-    "fallback",
-    "keep-going",
-    "keep-failed",
-    "builders",
-    "builders-use-substitutes",
-    "log-lines",
-];
 
 #[derive(Debug, PartialEq)]
 enum Plan {
@@ -137,7 +119,7 @@ fn plan(args: &[String]) -> Option<(Plan, Vec<usize>)> {
     loop {
         match args.get(i).map(String::as_str) {
             Some("--extra-experimental-features") if neutral_features(args.get(i + 1)?) => i += 2,
-            Some("--option") if NEUTRAL_SETTINGS.contains(&args.get(i + 1)?.as_str()) => {
+            Some("--option") if client::NEUTRAL_SETTINGS.contains(&args.get(i + 1)?.as_str()) => {
                 args.get(i + 2)?;
                 i += 3;
             }
@@ -198,7 +180,7 @@ fn plan(args: &[String]) -> Option<(Plan, Vec<usize>)> {
             continue;
         }
         if arg == "--option" {
-            if !NEUTRAL_SETTINGS.contains(&args.get(i + 1)?.as_str()) {
+            if !client::NEUTRAL_SETTINGS.contains(&args.get(i + 1)?.as_str()) {
                 return None;
             }
             args.get(i + 2)?;
@@ -363,7 +345,7 @@ fn without_overrides(args: &[String], overrides: &[usize]) -> Vec<String> {
 
 fn accelerated() -> bool {
     std::env::var_os("PENIX_EVALD").is_none_or(|v| v != "0")
-        && std::env::var_os("NIX_CONFIG").is_none_or(|v| v.is_empty())
+        && std::env::var("NIX_CONFIG").map_or(true, |config| client::neutral_config(&config))
 }
 
 fn real_nix(args: &[String]) -> ExitCode {

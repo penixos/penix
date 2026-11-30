@@ -23,6 +23,7 @@ let
     ./patches/one-code-path.patch
     ./patches/copies-of-local-files.patch
     ./patches/creation-context.patch
+    ./patches/flake-check-per-output.patch
   ];
 
   withoutSentry = old: {

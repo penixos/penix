@@ -1,0 +1,355 @@
+nix flake check asks the resident evaluator, one request per output.
+
+The evaluator lists what to check (the outputs, whether each is a check,
+its derivation, failed evaluation checks, and the outputs and systems left
+out), then each output's derivation is a request of its own, so an output
+that a commit did not touch is answered from what the evaluator kept.
+Anything it does not answer is checked here as before.
+
+diff --git a/src/libcmd/include/nix/cmd/pnix.hh b/src/libcmd/include/nix/cmd/pnix.hh
+index 83cdff2..5529fdd 100644
+--- a/src/libcmd/include/nix/cmd/pnix.hh
++++ b/src/libcmd/include/nix/cmd/pnix.hh
+@@ -48,4 +48,17 @@ std::optional<UnresolvedApp> app(InstallableFlake & installable);
+ /** The installable's value, when it is plain data, or nothing. */
+ Value * value(InstallableFlake & installable, EvalState & state);
+ 
++/**
++ * What `nix flake check` checks in a flake, as the evaluator lists it: each
++ * output's attribute path, whether it is a check, the attribute path of its
++ * derivation, the evaluation checks that failed, and the outputs and
++ * systems left out. Nothing when the evaluator does not answer.
++ */
++std::optional<nlohmann::json> checks(
++    EvalState & state,
++    const FlakeRef & flakeRef,
++    const flake::LockFlags & lockFlags,
++    const std::optional<std::string> & system,
++    const std::optional<FlakeRef> & defaultFlakeSchemas);
++
+ } // namespace nix::pnix
+diff --git a/src/libcmd/pnix-client.cc b/src/libcmd/pnix-client.cc
+index d8ab5b9..b154999 100644
+--- a/src/libcmd/pnix-client.cc
++++ b/src/libcmd/pnix-client.cc
+@@ -234,14 +234,18 @@ std::optional<nlohmann::json> ask(nlohmann::json request)
+     }
+ }
+ 
++/** Whether the evaluator can answer for a flake locked with these flags, as the caller would. */
++bool answerable(const flake::LockFlags & lockFlags, EvalState & state)
++{
++    return !lockFlags.recreateLockFile && lockFlags.inputUpdates.empty() && !lockFlags.commitLockFile
++           && !lockFlags.referenceLockFilePath && !lockFlags.outputLockFilePath && state.settings.pureEval;
++}
++
+ /** The request describing an installable, or nothing when the evaluator cannot answer it as asked. */
+ std::optional<nlohmann::json> describeInstallable(InstallableFlake & installable, std::string_view kind)
+ {
+     auto & lockFlags = installable.lockFlags;
+-    if (lockFlags.recreateLockFile || !lockFlags.inputUpdates.empty() || lockFlags.commitLockFile
+-        || lockFlags.referenceLockFilePath || lockFlags.outputLockFilePath)
+-        return std::nullopt;
+-    if (!installable.state->settings.pureEval)
++    if (!answerable(lockFlags, *installable.state))
+         return std::nullopt;
+     auto request = nlohmann::json{
+         {"kind", kind},
+@@ -343,4 +347,27 @@ Value * value(InstallableFlake & installable, EvalState & state)
+     }
+ }
+ 
++std::optional<nlohmann::json> checks(
++    EvalState & state,
++    const FlakeRef & flakeRef,
++    const flake::LockFlags & lockFlags,
++    const std::optional<std::string> & system,
++    const std::optional<FlakeRef> & defaultFlakeSchemas)
++{
++    if (!answerable(lockFlags, state))
++        return std::nullopt;
++    auto request = nlohmann::json{
++        {"kind", "checks"},
++        {"flake", flakeRef.to_string()},
++        {"fragment", ""},
++        {"outputs", ""},
++        {"roles", StringSet{}},
++        {"overrides", describe(lockFlags)},
++        {"system", system ? nlohmann::json(*system) : nlohmann::json(nullptr)},
++    };
++    if (defaultFlakeSchemas)
++        request["schemas"] = defaultFlakeSchemas->to_string();
++    return ask(std::move(request));
++}
++
+ } // namespace nix::pnix
+diff --git a/src/libcmd/pnix-serve.cc b/src/libcmd/pnix-serve.cc
+index 0fc59bc..ce634ff 100644
+--- a/src/libcmd/pnix-serve.cc
++++ b/src/libcmd/pnix-serve.cc
+@@ -1,4 +1,5 @@
+ #include "nix/cmd/pnix.hh"
++#include "nix/cmd/flake-schemas.hh"
+ #include "nix/cmd/installable-flake.hh"
+ #include "nix/cmd/installable-value.hh"
+ #include "nix/expr/eval.hh"
+@@ -181,6 +182,62 @@ std::string serve(ref<EvalState> state, const std::string & requestText)
+             NixStringContext context;
+             result = nlohmann::json{{"json", printValueAsJSON(*state, true, *v, pos, context, false)}};
+         }
++    } else if (kind == "checks") {
++        /* The outputs `nix flake check` visits, without their derivations:
++           the caller asks for each derivation on its own, so that each
++           answer depends only on that output. */
++        std::optional<std::string> system;
++        if (!request.at("system").is_null())
++            system = request.at("system").get<std::string>();
++        auto cache = installable->openEvalCache();
++        auto inventory = cache->getRoot()->getAttr("inventory");
++        auto outputs = cache->getRoot()->getAttr("outputs");
++        auto provenance = installable->getLockedFlake()->flake.provenance;
++        auto leaves = nlohmann::json::array();
++        auto unchecked = nlohmann::json::array();
++        std::set<std::string> omitted;
++        std::function<void(ref<eval_cache::AttrCursor>)> visit = [&](ref<eval_cache::AttrCursor> node) {
++            flake_schemas::visit(
++                system,
++                false,
++                node,
++                provenance,
++                [&](const flake_schemas::Leaf & leaf) {
++                    auto failed = nlohmann::json::array();
++                    if (auto evalChecks = leaf.node->maybeGetAttr("evalChecks"))
++                        for (auto & name : evalChecks->getAttrs())
++                            if (!evalChecks->getAttr(name)->getBool())
++                                failed.push_back(evalChecks->getAttr(name)->getAttrPathStr());
++                    auto entry = nlohmann::json{
++                        {"attrPath", leaf.node->getAttrPathStr()},
++                        {"check", leaf.isFlakeCheck()},
++                        {"failedEvalChecks", std::move(failed)},
++                    };
++                    if (auto drv = leaf.derivation(outputs))
++                        entry["derivation"] = drv->getAttrPathStr();
++                    leaves.push_back(std::move(entry));
++                },
++                [&](std::function<void(flake_schemas::ForEachChild)> forEachChild) {
++                    forEachChild([&](Symbol, ref<eval_cache::AttrCursor> child, bool) { visit(child); });
++                },
++                [&](ref<eval_cache::AttrCursor>, const std::vector<std::string> & systems) {
++                    omitted.insert(systems.begin(), systems.end());
++                },
++                [&](ref<eval_cache::AttrCursor>) {});
++        };
++        flake_schemas::forEachOutput(
++            inventory,
++            [&](Symbol outputName, std::shared_ptr<eval_cache::AttrCursor> output, const std::string &, bool) {
++                if (output)
++                    visit(ref(output));
++                else
++                    unchecked.push_back(std::string(state->symbols[outputName]));
++            });
++        result = nlohmann::json{
++            {"leaves", std::move(leaves)},
++            {"unchecked", std::move(unchecked)},
++            {"omittedSystems", std::move(omitted)},
++        };
+     } else
+         return pass("unknown kind of request");
+ 
+diff --git a/src/nix/flake.cc b/src/nix/flake.cc
+index 4c48106..28a3583 100644
+--- a/src/nix/flake.cc
++++ b/src/nix/flake.cc
+@@ -25,6 +25,8 @@
+ #include "nix/expr/parallel-eval.hh"
+ #include "nix/util/exit.hh"
+ #include "nix/cmd/flake-schemas.hh"
++#include "nix/cmd/installable-flake.hh"
++#include "nix/cmd/pnix.hh"
+ #include "nix/store/names.hh"
+ 
+ #include <filesystem>
+@@ -371,6 +373,97 @@ struct CmdFlakeCheck : FlakeCommand, MixPrintOutPaths, MixOutLinkBase, MixFlakeS
+             ;
+     }
+ 
++    /**
++     * Ask the resident evaluator what to check: the list of outputs, then
++     * each output's derivation in a request of its own, so that an output
++     * a commit did not touch is answered from what the evaluator kept.
++     * False, with nothing printed, unless it answers all of it.
++     */
++    bool askEvaluator(
++        EvalState & state,
++        const std::string & localSystem,
++        std::vector<DerivedPath> & drvPaths,
++        std::set<std::string> & uncheckedOutputs,
++        std::set<std::string> & omittedSystems,
++        std::map<DerivedPath, std::vector<AttrPath>> & derivedPathToAttrPaths)
++    {
++        auto plan = pnix::checks(
++            state,
++            getFlakeRef(),
++            lockFlags,
++            checkAllSystems ? std::nullopt : std::optional<std::string>(localSystem),
++            getDefaultFlakeSchemas());
++        if (!plan)
++            return false;
++        try {
++            std::vector<std::pair<DerivedPath, AttrPath>> found;
++            std::vector<std::pair<std::string, bool>> done;
++            for (auto & leaf : plan->at("leaves")) {
++                if (!leaf.at("failedEvalChecks").empty())
++                    return false;
++                auto attrPath = leaf.at("attrPath").get<std::string>();
++                if (!leaf.contains("derivation")) {
++                    done.emplace_back(attrPath, false);
++                    continue;
++                }
++                auto fragment = leaf.at("derivation").get<std::string>();
++                if (buildAll || leaf.at("check").get<bool>()) {
++                    InstallableFlake installable(
++                        nullptr,
++                        getEvalState(),
++                        getFlakeRef(),
++                        fragment,
++                        ExtendedOutputsSpec::Explicit{OutputsSpec::All{}},
++                        {"nix-build"},
++                        lockFlags,
++                        getDefaultFlakeSchemas());
++                    auto paths = pnix::derivedPaths(installable);
++                    if (!paths || paths->size() != 1)
++                        return false;
++                    auto built = std::get_if<DerivedPath::Built>(&paths->front().path.raw());
++                    if (!built)
++                        return false;
++                    found.emplace_back(
++                        DerivedPath::Built{.drvPath = built->drvPath, .outputs = OutputsSpec::All{}},
++                        AttrPath::parse(state, attrPath));
++                    if (!build)
++                        done.emplace_back(attrPath, false);
++                } else {
++                    InstallableFlake installable(
++                        nullptr,
++                        getEvalState(),
++                        getFlakeRef(),
++                        fragment + ".type",
++                        ExtendedOutputsSpec::Default{},
++                        {"nix-build"},
++                        lockFlags,
++                        getDefaultFlakeSchemas());
++                    auto type = pnix::value(installable, state);
++                    if (!type || type->type() != nString || type->string_view() != "derivation")
++                        return false;
++                    done.emplace_back(attrPath, true);
++                }
++            }
++            for (auto & output : plan->at("unchecked"))
++                uncheckedOutputs.insert(output.get<std::string>());
++            for (auto & system : plan->at("omittedSystems"))
++                omittedSystems.insert(system.get<std::string>());
++            for (auto & [derivedPath, attrPath] : found) {
++                derivedPathToAttrPaths[derivedPath].push_back(attrPath);
++                drvPaths.push_back(derivedPath);
++            }
++            for (auto & [attrPath, buildSkipped] : done)
++                notice(
++                    "✅ " ANSI_BOLD "%s" ANSI_NORMAL "%s",
++                    attrPath,
++                    buildSkipped ? ANSI_ITALIC ANSI_FAINT " (build skipped)" : "");
++            return true;
++        } catch (std::exception & e) {
++            debug("the resident evaluator's checks were not usable: %s", e.what());
++            return false;
++        }
++    }
++
+     void run(nix::ref<nix::Store> store) override
+     {
+         if (!build) {
+@@ -381,25 +474,36 @@ struct CmdFlakeCheck : FlakeCommand, MixPrintOutPaths, MixOutLinkBase, MixFlakeS
+         auto state = getEvalState();
+ 
+         lockFlags.applyNixConfig = true;
+-        auto flake = std::make_shared<flake::LockedFlake>(lockFlake());
+         auto localSystem = std::string(settings.thisSystem.get());
+ 
+-        auto cache = flake_schemas::call(*state, flake, getDefaultFlakeSchemas());
+-
+-        auto inventory = cache->getRoot()->getAttr("inventory");
+-        auto outputs = cache->getRoot()->getAttr("outputs");
+-
+-        FutureVector futures(*state->executor);
+-
+         Sync<std::vector<DerivedPath>> drvPaths_;
+         Sync<std::set<std::string>> uncheckedOutputs;
+         Sync<std::set<std::string>> omittedSystems;
+         Sync<std::map<DerivedPath, std::vector<AttrPath>>> derivedPathToAttrPaths_;
+ 
+-        std::function<void(ref<eval_cache::AttrCursor> node)> visit;
+-
+         std::atomic_bool hasErrors = false;
+ 
++        bool asked = askEvaluator(
++            *state,
++            localSystem,
++            *drvPaths_.lock(),
++            *uncheckedOutputs.lock(),
++            *omittedSystems.lock(),
++            *derivedPathToAttrPaths_.lock());
++
++        std::shared_ptr<flake::LockedFlake> flake;
++        std::shared_ptr<eval_cache::AttrCursor> inventory, outputs;
++        if (!asked) {
++            flake = std::make_shared<flake::LockedFlake>(lockFlake());
++            auto cache = flake_schemas::call(*state, flake, getDefaultFlakeSchemas());
++            inventory = cache->getRoot()->getAttr("inventory");
++            outputs = cache->getRoot()->getAttr("outputs");
++        }
++
++        FutureVector futures(*state->executor);
++
++        std::function<void(ref<eval_cache::AttrCursor> node)> visit;
++
+         visit = [&](ref<eval_cache::AttrCursor> node) {
+             flake_schemas::visit(
+                 checkAllSystems ? std::optional<std::string>() : localSystem,
+@@ -431,7 +535,7 @@ struct CmdFlakeCheck : FlakeCommand, MixPrintOutPaths, MixOutLinkBase, MixFlakeS
+                             }
+                         }
+ 
+-                        if (auto drv = leaf.derivation(outputs)) {
++                        if (auto drv = leaf.derivation(ref(outputs))) {
+ 
+                             /* Check whether this is a valid derivation. */
+                             if (!drv->maybeGetAttr("drvPath") || drv->getAttr("type")->getString() != "derivation")
+@@ -487,17 +591,18 @@ struct CmdFlakeCheck : FlakeCommand, MixPrintOutPaths, MixOutLinkBase, MixFlakeS
+                 [&](ref<eval_cache::AttrCursor> node) {});
+         };
+ 
+-        flake_schemas::forEachOutput(
+-            inventory,
+-            [&](Symbol outputName,
+-                std::shared_ptr<eval_cache::AttrCursor> output,
+-                const std::string & doc,
+-                bool isLast) {
+-                if (output)
+-                    state->spawn(futures, 1, [&visit, output(ref(output))]() { visit(output); });
+-                else
+-                    uncheckedOutputs.lock()->insert(std::string(state->symbols[outputName]));
+-            });
++        if (!asked)
++            flake_schemas::forEachOutput(
++                ref(inventory),
++                [&](Symbol outputName,
++                    std::shared_ptr<eval_cache::AttrCursor> output,
++                    const std::string & doc,
++                    bool isLast) {
++                    if (output)
++                        state->spawn(futures, 1, [&visit, output(ref(output))]() { visit(output); });
++                    else
++                        uncheckedOutputs.lock()->insert(std::string(state->symbols[outputName]));
++                });
+ 
+         futures.finishAll();
+ 

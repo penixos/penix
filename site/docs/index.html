@@ -101,16 +101,14 @@ extra-trusted-public-keys = pnix-cache-1:xO+EQ7sSLhSXLxFDK6eMaQZlCHt8Zc5Y7mdbJiB
 
     <section aria-labelledby="nix">
       <h2 id="nix">How pnix's nix works</h2>
-      <p>pnix's <code>nix</code> (<code>packages.pnix</code>, also <code>packages.default</code>) is Nix's own package with one change: <code>bin/nix</code> is <code>pnix-nix</code>, a small front end. Every other tool, such as <code>nix-daemon</code>, <code>nix-build</code> or <code>nix-store</code>, is the real binary.</p>
-      <p>The front end handles these commands itself when their installables are flake attributes (<code>ref#attr</code>, <code>.</code> or nothing):</p>
+      <p>pnix's <code>nix</code> (<code>packages.pnix</code>, also <code>packages.default</code>) is Nix itself, with one addition. Where a command would evaluate a flake installable (the derivations of <code>nix build</code>, <code>nix shell</code>, <code>nix develop</code>, <code>nix print-dev-env</code>, <code>nix path-info</code> and <code>nix log</code>, the program of <code>nix run</code>, the value of <code>nix eval</code>), it asks the resident evaluator, <code>pnix-evald</code>, which answers with the same code (Nix's <code>InstallableFlake</code>). Commands, flags and output are therefore Nix's own, and so is everything the evaluator does not answer, which the command evaluates as usual:</p>
       <ul>
-        <li><code>nix build</code>, <code>nix path-info</code> and <code>nix log</code>;</li>
-        <li><code>nix eval --raw</code> and <code>nix eval --json</code>, and plain <code>nix eval</code>, with or without <code>--apply</code>, when the value is a boolean, an integer, null or a string;</li>
-        <li><code>nix shell</code> with any number of installables, and <code>nix develop</code> and <code>nix print-dev-env</code> with one or none, which covers nix-direnv's <code>use flake</code>;</li>
-        <li><code>nix run</code>, which builds the program's context with the real <code>nix build</code> and then runs it as <code>nix run</code> would.</li>
+        <li>an evaluation error, or a lock file that needs updating, so that the error or the update is Nix's own;</li>
+        <li>flags that change the lock file (<code>--recreate-lock-file</code>, <code>--update-input</code>, <code>--commit-lock-file</code>, <code>--reference-lock-file</code>, <code>--output-lock-file</code>), <code>--impure</code>, and a flake with a <code>nixConfig</code>;</li>
+        <li>different settings: a request carries the caller's Nix settings, and the evaluator answers only when every setting it has is the caller's;</li>
+        <li>a <code>nix eval</code> value that is not data JSON describes completely (a function, a derivation, a path) or a string with the store paths it names.</li>
       </ul>
-      <p>For those it asks <code>pnix-evald</code> to resolve the installables exactly as Nix does, then runs the real <code>nix</code> on the resulting derivations with your remaining flags. It accepts the flags that cannot change evaluation, such as <code>--no-link</code>, <code>-o</code>, <code>--print-out-paths</code>, <code>--json</code>, <code>-L</code>, <code>-k</code>, <code>-j</code>, <code>--rebuild</code>, <code>--dry-run</code> and <code>--show-trace</code>, plus <code>--override-input</code> and <code>--option</code> for settings that only shape fetching and building.</p>
-      <p>Everything else, <code>nix flake check</code> included, runs the real <code>nix</code> with your original arguments, and so does any case the evaluator declines: an error, a lock file that needs updating, a changed <code>nix.conf</code>, an attribute that is not a derivation, an input that cannot be locked such as a dirty <code>git+file</code> input, or a flake with its own <code>schemas</code> output or a <code>nixConfig</code>. Errors and edge cases are therefore Nix's own.</p>
+      <p>Under <code>sudo</code>, <code>nix</code> asks the evaluator of the user who ran <code>sudo</code>, which is warm for their flakes. <code>PNIX_EVALD=0</code> makes a command evaluate everything itself.</p>
 
       <h3>What the evaluator keeps</h3>
       <ul>
@@ -118,10 +116,10 @@ extra-trusted-public-keys = pnix-cache-1:xO+EQ7sSLhSXLxFDK6eMaQZlCHt8Zc5Y7mdbJiB
         <li><strong>Package sets</strong> of systems built with <a href="#package-sets"><code>nixosModules.fast</code> or <code>darwinModules.fast</code></a>.</li>
         <li><strong>Answers about an unchanged flake</strong>, keyed by the locked flake's fingerprint, the same key Nix's evaluation cache uses.</li>
         <li><strong>Answers across revisions.</strong> Every value the evaluator computes carries what it was computed from: the parts of local <code>.nix</code> files that evaluation looked at (an attribute's expression, an attribute set's names, a function's body, each with the children evaluated later left out, so comments and untouched attributes do not count), other reads from local sources (a file's content, an <code>lstat</code>, a directory listing), and any use of a source's whole store path or its metadata. An answer depends on exactly what its own value used, not on everything evaluated alongside it. For a new revision the evaluator checks those against the new tree and reuses the answer when they all hold, so a commit to one host leaves the other hosts' answers in place, and a check that copies the whole repository does not make every host look changed. <code>PNIX_DEPS_DEBUG=1</code> makes it say what no longer held.</li>
-        <li><strong>Values across revisions.</strong> The evaluator keeps the values of named attributes (paths from a flake's outputs, such as a NixOS option's value) with what they were computed from. Evaluating the next revision takes a kept value instead of computing it again when what it was computed from still holds: data as it is, an attribute set as its names, each attribute taken the same way or evaluated afresh. Functions are never taken, since they close over the revision they were made in. Nothing is taken across a change to the lock of an input that is not local. After a change to one setting of a small NixOS system, evaluation takes 0.4&nbsp;s instead of 1.0&nbsp;s. <code>PNIX_KEEP_VALUES=0</code> turns this off.</li>
+        <li><strong>Values across revisions</strong>, with <code>PNIX_KEEP_VALUES=1</code>. The evaluator keeps the values of named attributes (paths from a flake's outputs, such as a NixOS option's value) with what they were computed from, and takes a kept value for the next revision instead of computing it again when that still holds. It is off by default: a value can reach data through pointers captured when its thunk was made, which its own record does not cover, so after an edit to a module file a kept value can be taken although it depends on that file. Answers are not affected; they cover everything their request used.</li>
       </ul>
       <p>Answers and the records behind them are a few kilobytes each, and they are kept on disk per user and settings fingerprint, in <code>PNIX_EVALD_CACHE</code> or else <code>~/.cache/pnix/evald</code>, so any evaluator can answer from them. Nix hardly collects garbage during an evaluation, so once an evaluator's resident size passes <code>PNIX_EVALD_MAX_RESIDENT_MIB</code>, which defaults to a quarter of the machine's memory, between 2 and 4&nbsp;GiB, it collects garbage after answering and returns the freed memory to the system. It exits only if what it still holds is above that limit too, so it stays warm across rebuilds. Even with an evaluator that exits after every request, an unchanged commit, or one that touches none of the files read, resolves in 0.6&nbsp;s.</p>
-      <p>Each request carries a fingerprint of the caller's Nix settings, made from its user configuration files and <code>NIX_CONFIG</code>, and an evaluator answers no caller whose settings differ from its own. Set <code>PNIX_EVALD_DEPS_DIR=DIR</code> to have the evaluator write each record it keeps to <code>DIR</code> and see what an answer depends on.</p>
+      <p>Set <code>PNIX_EVALD_DEPS_DIR=DIR</code> to have the evaluator write each record it keeps to <code>DIR</code> and see what an answer depends on.</p>
       <table>
         <caption>On the pnix repository, five-run medians on an aarch64-darwin laptop.</caption>
         <thead><tr><th scope="col"></th><th scope="col">unchanged</th><th scope="col">after an edit</th></tr></thead>
@@ -156,7 +154,7 @@ extra-trusted-public-keys = pnix-cache-1:xO+EQ7sSLhSXLxFDK6eMaQZlCHt8Zc5Y7mdbJiB
       <table>
         <caption>A small NixOS configuration, <code>nix eval --raw &hellip;toplevel.drvPath</code> after an edit.</caption>
         <tbody>
-          <tr><th scope="row"><code>nix</code> without pnix's front end</th><td>2.2 s</td></tr>
+          <tr><th scope="row"><code>nix</code> without the evaluator</th><td>2.2 s</td></tr>
           <tr><th scope="row">pnix's <code>nix</code>, <code>nixpkgs.lib.nixosSystem</code></th><td>1.7 s</td></tr>
           <tr><th scope="row">pnix's <code>nix</code>, with <code>nixosModules.fast</code></th><td class="us">0.8 s</td></tr>
         </tbody>
@@ -226,7 +224,7 @@ extra-trusted-public-keys = pnix-cache-1:xO+EQ7sSLhSXLxFDK6eMaQZlCHt8Zc5Y7mdbJiB
           <tr><th scope="row">either, with no substituters</th><td>0.20 s</td></tr>
         </tbody>
       </table>
-      <p>To serve pnix's own packages, <code>nix run .#cache-push -- DIRECTORY [INSTALLABLE...]</code> signs paths with the key in <code>~/.config/pnix/cache-key.secret</code> and writes a static binary cache that any web server can serve. With no installables it pushes <code>pnix</code>, <code>pnix-evald</code> and <code>pnix-nix</code> for the current system.</p>
+      <p>To serve pnix's own packages, <code>nix run .#cache-push -- DIRECTORY [INSTALLABLE...]</code> signs paths with the key in <code>~/.config/pnix/cache-key.secret</code> and writes a static binary cache that any web server can serve. With no installables it pushes <code>pnix</code> and <code>pnix-evald</code> for the current system.</p>
     </section>
 
     <section aria-labelledby="pnixos">
@@ -329,9 +327,9 @@ nix run .#bench -- --full    # more runs, larger inputs and nix search</code></p
 <pre><code>git clone https://github.com/pnixos/pnix
 cd pnix
 nix build .#pnix         # pnix's Nix, bin/nix through the evaluator
-nix build .#nix           # pnix's Nix without the front end
+nix build .#nix           # pnix's Nix without the evaluator
 nix flake check           # build, test, lint and format checks</code></pre>
-      <p>pnix carries no copy of Nix. Determinate's nix-src is a pinned flake input, and pnix's changes are patch files in <code>nix/patches/</code>, so updating Nix means bumping <code>nix-src</code> in <code>flake.lock</code>, and a patch that no longer applies fails the build. The new components, <code>pnix-evald</code>, <code>pnix-nix</code>, <code>pnix-units</code> and the harness, are written in Rust.</p>
+      <p>pnix carries no copy of Nix. Determinate's nix-src is a pinned flake input, and pnix's changes are patch files in <code>nix/patches/</code>, so updating Nix means bumping <code>nix-src</code> in <code>flake.lock</code>, and a patch that no longer applies fails the build. The new components, <code>pnix-evald</code>, <code>pnix-units</code> and the harness, are written in Rust; the code that asks the evaluator and the code that answers are both in Nix's own library (<code>one-code-path.patch</code>).</p>
       <table>
         <caption>The patches.</caption>
         <tbody>
@@ -345,7 +343,8 @@ nix flake check           # build, test, lint and format checks</code></pre>
           <tr><th scope="row"><code>infinite-recursion-like-upstream</code></th><td>restores a value whose evaluation failed with infinite recursion, a stack overflow or an interrupt instead of keeping the failure, and reports threads waiting on each other as infinite recursion instead of hanging</td></tr>
           <tr><th scope="row"><code>dependencies-per-value</code></th><td>gives every value the set of what it was computed from, so an answer depends on what it used</td></tr>
           <tr><th scope="row"><code>dependencies-below-the-file</code></th><td>makes those sets name the parts of local files evaluation looked at, not whole files</td></tr>
-          <tr><th scope="row"><code>values-across-revisions</code></th><td>keeps named values with their dependencies and takes them in the next revision when those still hold</td></tr>
+          <tr><th scope="row"><code>values-across-revisions</code></th><td>keeps named values with their dependencies and takes them in the next revision when those still hold (opt-in)</td></tr>
+          <tr><th scope="row"><code>one-code-path</code></th><td>commands ask the resident evaluator through <code>InstallableFlake</code>, and it answers with the same code</td></tr>
           <tr><th scope="row"><code>keep-dev-environment</code></th><td>keeps <code>nix develop</code>'s environment per derivation</td></tr>
           <tr><th scope="row"><code>fingerprint-locked-path-inputs</code></th><td>fingerprints locked <code>path:</code> inputs by their NAR hash instead of hashing the tree again</td></tr>
         </tbody>

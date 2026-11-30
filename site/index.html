@@ -81,7 +81,7 @@
       <p class="kicker">02 &middot; answers carry over</p>
       <h2 id="carry">A commit that touches nothing you depend on costs almost nothing.</h2>
       <p>A new commit changes a flake's fingerprint, which would normally throw away every cached answer. In pnix every value carries what it was computed from, down to the parts of your <code>.nix</code> files evaluation looked at, so an answer depends on exactly what it used. For the next revision pnix checks just those, and reuses the answer when they hold.</p>
-      <p>A commit to one host leaves the other hosts' answers in place, a comment changes nothing, and a check that copies the whole repository no longer makes every host look changed: building a host after such a commit takes 0.3&nbsp;s instead of a full evaluation. When a commit does change a host's settings, pnix takes the values that change did not touch from the last revision, so the host evaluates again in 0.4&nbsp;s instead of 1&nbsp;s.</p>
+      <p>A commit to one host leaves the other hosts' answers in place, a comment changes nothing, and a check that copies the whole repository no longer makes every host look changed: building a host after such a commit takes 0.3&nbsp;s instead of a full evaluation.</p>
     </div>
   </section>
 

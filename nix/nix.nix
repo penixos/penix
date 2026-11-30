@@ -20,6 +20,7 @@ let
     ./patches/dependencies-below-the-file.patch
     ./patches/keep-dev-environment.patch
     ./patches/values-across-revisions.patch
+    ./patches/one-code-path.patch
   ];
 
   withoutSentry = old: {
@@ -38,5 +39,8 @@ components.overrideScope (
       libgit2 = args.libgit2.overrideAttrs { doCheck = !pkgs.stdenv.hostPlatform.isDarwin; };
     });
     nix-cli = prev.nix-cli.overrideAttrs withoutSentry;
+    nix-flake-c = prev.nix-flake-c.overrideAttrs (old: {
+      buildInputs = (old.buildInputs or [ ]) ++ [ final.nix-cmd ];
+    });
   }
 )

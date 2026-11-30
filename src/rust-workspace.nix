@@ -10,8 +10,6 @@ lib.fileset.toSource {
     ./pnix-evald/Cargo.toml
     ./pnix-evald/build.rs
     ./pnix-evald/src
-    ./pnix-nix/Cargo.toml
-    ./pnix-nix/src
     ./pnix-darwin/Cargo.toml
     ./pnix-darwin/src
   ];

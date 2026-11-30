@@ -5,6 +5,10 @@ timing is a median of five runs.
 
 ## `nix` through the resident evaluator
 
+(Superseded: `bin/nix` is now Nix itself, asking the evaluator through
+`InstallableFlake`; see `doc/incremental.md`, "Step 5: one code path". The
+front end below no longer exists.)
+
 pnix's `nix` (`packages.pnix`, also `packages.default`) is Nix's own package
 with one change: `bin/nix` is `pnix-nix`, a small front end. It handles two
 forms itself:

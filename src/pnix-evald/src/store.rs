@@ -10,7 +10,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-const FORMAT: &str = "v1";
+/// Answers written by an evaluator that took values across revisions
+/// before 2026-11-30 (format v1) can depend on more than they say.
+const FORMAT: &str = "v2";
 const REUSABLE_PER_KEY: usize = 4;
 const EXACT_LIFETIME: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
@@ -54,8 +56,20 @@ fn write_atomically(path: &Path, contents: &str) {
 }
 
 impl Store {
-    pub fn new(settings: &str) -> Store {
-        let root = cache_dir().map(|dir| dir.join(FORMAT).join(settings));
+    /// A store that keeps nothing.
+    pub fn none() -> Store {
+        Store { root: None }
+    }
+
+    /// Answers of evaluators that take values across revisions are kept
+    /// apart, so that they are never reused by one that does not.
+    pub fn new(settings: &str, keep_values: bool) -> Store {
+        let format = if keep_values {
+            format!("{FORMAT}-values")
+        } else {
+            FORMAT.to_owned()
+        };
+        let root = cache_dir().map(|dir| dir.join(format).join(settings));
         if let Some(root) = &root
             && let Ok(entries) = std::fs::read_dir(root.join("exact"))
         {

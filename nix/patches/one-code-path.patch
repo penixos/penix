@@ -1,0 +1,924 @@
+One code path: commands ask the resident evaluator through Nix's own code.
+
+Where a command would evaluate a flake installable (toDerivedPaths, toApp,
+nix eval's value), it sends exactly what Nix computed for it (the flake
+reference, fragment, roles, outputs, input overrides and a fingerprint of
+the settings that change evaluation) to pnix's resident evaluator, which
+builds the same InstallableFlake and answers with the same code
+(nix_pnix_serve); anything not answered is evaluated in the command as
+usual. toApp moves from the nix command into libcmd so the evaluator can
+call it. The outputs of a flake are named for values across revisions in
+callFlake itself.
+
+diff --git a/src/nix/app.cc b/src/libcmd/app.cc
+diff --git a/src/nix/app.cc b/src/libcmd/app.cc
+similarity index 96%
+rename from src/nix/app.cc
+rename to src/libcmd/app.cc
+index 4a8ca81..62ddc35 100644
+--- a/src/nix/app.cc
++++ b/src/libcmd/app.cc
+@@ -1,4 +1,6 @@
+ #include "nix/cmd/installables.hh"
++#include "nix/cmd/installable-flake.hh"
++#include "nix/cmd/pnix.hh"
+ #include "nix/cmd/installable-derived-path.hh"
+ #include "nix/cmd/installable-value.hh"
+ #include "nix/store/store-api.hh"
+@@ -53,6 +55,10 @@ resolveString(Store & store, const std::string & toResolve, const std::vector<Bu
+ 
+ UnresolvedApp InstallableValue::toApp(EvalState & state)
+ {
++    if (auto flake = dynamic_cast<InstallableFlake *>(this))
++        if (auto app = pnix::app(*flake))
++            return std::move(*app);
++
+     auto cursor = getCursor(state);
+     auto attrPath = cursor->getAttrPath();
+ 
+diff --git a/src/libcmd/include/nix/cmd/meson.build b/src/libcmd/include/nix/cmd/meson.build
+index 6dea1ea..7d9a743 100644
+--- a/src/libcmd/include/nix/cmd/meson.build
++++ b/src/libcmd/include/nix/cmd/meson.build
+@@ -20,6 +20,7 @@ headers = files(
+   'markdown.hh',
+   'misc-store-flags.hh',
+   'network-proxy.hh',
++  'pnix.hh',
+   'repl-interacter.hh',
+   'repl.hh',
+   'unix-socket-server.hh',
+diff --git a/src/libcmd/include/nix/cmd/pnix.hh b/src/libcmd/include/nix/cmd/pnix.hh
+new file mode 100644
+index 0000000..83cdff2
+--- /dev/null
++++ b/src/libcmd/include/nix/cmd/pnix.hh
+@@ -0,0 +1,51 @@
++#pragma once
++///@file
++/**
++ * pnix's resident evaluator, from both sides. Commands ask it for what an
++ * installable evaluates to, and it answers with this same code
++ * (`InstallableFlake` and `toApp`), so its answers are Nix's own; anything
++ * it does not answer is evaluated in the command as usual.
++ */
++
++#include "nix/cmd/installable-value.hh"
++#include "nix/flake/flake.hh"
++#include "nix/util/ref.hh"
++
++#include <nlohmann/json_fwd.hpp>
++#include <optional>
++#include <string>
++
++namespace nix {
++class EvalState;
++struct InstallableFlake;
++} // namespace nix
++
++namespace nix::pnix {
++
++/**
++ * The resident evaluator's executable, set by the `nix` command; empty
++ * when commands should not ask it.
++ */
++extern std::string evaldServer;
++
++/** `nix __pnix-exchange`: send the request on standard input to this user's evaluator. */
++void exchangeMain();
++
++/** The Nix settings that can change what evaluation returns, by name. */
++nlohmann::json settings();
++
++/** The input overrides of lock flags, as the evaluator takes them. */
++nlohmann::json describe(const flake::LockFlags & lockFlags);
++
++/** Answer a request (the evaluator's side). */
++std::string serve(ref<EvalState> state, const std::string & request);
++
++/** What the evaluator says an installable evaluates to, or nothing. */
++std::optional<DerivedPathsWithInfo> derivedPaths(InstallableFlake & installable);
++
++std::optional<UnresolvedApp> app(InstallableFlake & installable);
++
++/** The installable's value, when it is plain data, or nothing. */
++Value * value(InstallableFlake & installable, EvalState & state);
++
++} // namespace nix::pnix
+diff --git a/src/libcmd/installable-flake.cc b/src/libcmd/installable-flake.cc
+index c489580..fcb9d9b 100644
+--- a/src/libcmd/installable-flake.cc
++++ b/src/libcmd/installable-flake.cc
+@@ -1,5 +1,6 @@
+ #include "nix/store/globals.hh"
+ #include "nix/cmd/installable-flake.hh"
++#include "nix/cmd/pnix.hh"
+ #include "nix/store/outputs-spec.hh"
+ #include "nix/util/util.hh"
+ #include "nix/cmd/command.hh"
+@@ -54,6 +55,9 @@ InstallableFlake::InstallableFlake(
+ 
+ DerivedPathsWithInfo InstallableFlake::toDerivedPaths()
+ {
++    if (auto paths = pnix::derivedPaths(*this))
++        return std::move(*paths);
++
+     Activity act(
+         *logger,
+         lvlTalkative,
+diff --git a/src/libcmd/meson.build b/src/libcmd/meson.build
+index 15567ae..f342882 100644
+--- a/src/libcmd/meson.build
++++ b/src/libcmd/meson.build
+@@ -74,6 +74,7 @@ subdir('nix-meson-build-support/common')
+ subdir('nix-meson-build-support/generate-header')
+ 
+ sources = files(
++  'app.cc',
+   'built-path.cc',
+   'command-installable-value.cc',
+   'command.cc',
+@@ -89,6 +90,8 @@ sources = files(
+   'markdown.cc',
+   'misc-store-flags.cc',
+   'network-proxy.cc',
++  'pnix-client.cc',
++  'pnix-serve.cc',
+   'repl-interacter.cc',
+   'repl.cc',
+ )
+diff --git a/src/libcmd/pnix-client.cc b/src/libcmd/pnix-client.cc
+new file mode 100644
+index 0000000..d8ab5b9
+--- /dev/null
++++ b/src/libcmd/pnix-client.cc
+@@ -0,0 +1,346 @@
++#include "nix/cmd/pnix.hh"
++#include "nix/cmd/installable-flake.hh"
++#include "nix/expr/eval.hh"
++#include "nix/expr/json-to-value.hh"
++#include "nix/store/store-api.hh"
++#include "nix/util/environment-variables.hh"
++#include "nix/util/file-system.hh"
++#include "nix/util/users.hh"
++#include "nix/util/logging.hh"
++#include "nix/util/current-process.hh"
++#include "nix/util/serialise.hh"
++#include "nix/expr/value/context.hh"
++
++#include <nlohmann/json.hpp>
++
++#include <chrono>
++#include <grp.h>
++#include <iostream>
++#include <sys/wait.h>
++#include <fcntl.h>
++#include <pwd.h>
++#include <spawn.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <thread>
++#include <unistd.h>
++
++extern char ** environ;
++
++namespace nix::pnix {
++
++std::string evaldServer;
++
++namespace {
++
++/** The socket of the evaluator a service runs for this user, if any. */
++std::string serviceSocket()
++{
++    auto entry = getpwuid(getuid());
++    auto name = entry ? std::string(entry->pw_name) : std::to_string(getuid());
++    return "/run/pnix-evald/" + name + ".sock";
++}
++
++/** Where an evaluator this user starts itself listens. */
++std::string ownSocket()
++{
++    auto name = "pnix-evald-" + std::to_string(getuid()) + ".sock";
++    std::vector<std::string> dirs;
++    if (auto d = getEnv("XDG_RUNTIME_DIR"))
++        dirs.push_back(*d);
++#ifdef __APPLE__
++    char buf[1024];
++    if (auto n = confstr(_CS_DARWIN_USER_TEMP_DIR, buf, sizeof buf); n > 0 && n <= sizeof buf)
++        dirs.push_back(std::string(buf, n - 1));
++#endif
++    if (auto d = getEnv("TMPDIR"))
++        dirs.push_back(*d);
++    dirs.push_back("/tmp");
++    for (auto & dir : dirs) {
++        auto path = (std::filesystem::path(dir) / name).string();
++        if (path.size() < 100)
++            return path;
++    }
++    return "/tmp/" + name;
++}
++
++int connectTo(const std::string & path)
++{
++    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
++    if (fd < 0)
++        return -1;
++    struct sockaddr_un addr{};
++    addr.sun_family = AF_UNIX;
++    if (path.size() >= sizeof addr.sun_path) {
++        close(fd);
++        return -1;
++    }
++    std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
++    if (connect(fd, (struct sockaddr *) &addr, sizeof addr) != 0) {
++        close(fd);
++        return -1;
++    }
++    return fd;
++}
++
++int connectOrStart()
++{
++    if (auto fd = connectTo(serviceSocket()); fd >= 0)
++        return fd;
++    auto socket = ownSocket();
++    if (auto fd = connectTo(socket); fd >= 0)
++        return fd;
++    if (evaldServer.empty())
++        return -1;
++
++    auto log = std::filesystem::path(socket).replace_extension(".log").string();
++    posix_spawn_file_actions_t actions;
++    posix_spawn_file_actions_init(&actions);
++    posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
++    posix_spawn_file_actions_addopen(&actions, 1, log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
++    posix_spawn_file_actions_adddup2(&actions, 1, 2);
++    posix_spawnattr_t attr;
++    posix_spawnattr_init(&attr);
++#ifdef POSIX_SPAWN_SETSID
++    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
++#endif
++    std::string serve = "serve";
++    char * argv[] = {evaldServer.data(), serve.data(), socket.data(), nullptr};
++    pid_t pid;
++    int rc = posix_spawn(&pid, evaldServer.c_str(), &actions, &attr, argv, environ);
++    posix_spawn_file_actions_destroy(&actions);
++    posix_spawnattr_destroy(&attr);
++    if (rc != 0)
++        return -1;
++    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
++    while (std::chrono::steady_clock::now() < deadline) {
++        if (auto fd = connectTo(socket); fd >= 0)
++            return fd;
++        std::this_thread::sleep_for(std::chrono::milliseconds(20));
++    }
++    return -1;
++}
++
++/** One request to this user's evaluator, started if it is not running. */
++std::string exchange(const std::string & line)
++{
++    int fd = connectOrStart();
++    if (fd < 0)
++        throw Error("no resident evaluator");
++    AutoCloseFD closer(fd);
++    writeFull(fd, line);
++    return drainFD(fd);
++}
++
++/**
++ * Under sudo, the request goes to the evaluator of the user who ran sudo,
++ * which is the one that is warm for their flakes: this program runs again
++ * as that user (`nix __pnix-exchange`) to send it. Nothing when not under
++ * sudo.
++ */
++std::optional<std::string> sudoExchange(const std::string & line)
++{
++    auto uid = getEnv("SUDO_UID"), gid = getEnv("SUDO_GID"), user = getEnv("SUDO_USER");
++    if (getuid() != 0 || !uid || !gid || !user || *uid == "0")
++        return std::nullopt;
++    auto self = getSelfExe();
++    auto entry = getpwnam(user->c_str());
++    if (!self || !entry)
++        throw Error("cannot run as the sudo user");
++    auto targetUid = (uid_t) std::stoul(*uid);
++    auto targetGid = (gid_t) std::stoul(*gid);
++
++    std::vector<std::string> env;
++    for (char ** e = environ; *e; ++e) {
++        std::string_view var(*e);
++        auto name = var.substr(0, var.find('='));
++        if (name != "HOME" && name != "USER" && name != "LOGNAME" && name != "TMPDIR" && name != "XDG_RUNTIME_DIR")
++            env.emplace_back(var);
++    }
++    env.push_back(std::string("HOME=") + entry->pw_dir);
++    env.push_back("USER=" + *user);
++    env.push_back("LOGNAME=" + *user);
++    std::vector<char *> envp;
++    for (auto & e : env)
++        envp.push_back(e.data());
++    envp.push_back(nullptr);
++    auto exe = self->string();
++    std::string arg0 = "nix", arg1 = "__pnix-exchange";
++    char * argv[] = {arg0.data(), arg1.data(), nullptr};
++
++    Pipe in, out;
++    in.create();
++    out.create();
++    pid_t pid = fork();
++    if (pid < 0)
++        throw SysError("fork");
++    if (pid == 0) {
++        if (dup2(in.readSide.get(), 0) < 0 || dup2(out.writeSide.get(), 1) < 0
++            || initgroups(user->c_str(), targetGid) != 0 || setgid(targetGid) != 0 || setuid(targetUid) != 0)
++            _exit(127);
++        execve(exe.c_str(), argv, envp.data());
++        _exit(127);
++    }
++    in.readSide.close();
++    out.writeSide.close();
++    writeFull(in.writeSide.get(), line);
++    in.writeSide.close();
++    auto reply = drainFD(out.readSide.get());
++    int status;
++    while (waitpid(pid, &status, 0) < 0)
++        if (errno != EINTR)
++            throw SysError("waitpid");
++    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
++        throw Error("asking as the sudo user failed");
++    return reply;
++}
++
++/** Send a request; the answer's "ok" value, or nothing for any other answer. */
++std::optional<nlohmann::json> ask(nlohmann::json request)
++{
++    if (evaldServer.empty() || getEnv("PNIX_EVALD") == "0")
++        return std::nullopt;
++    try {
++        auto cwd = std::filesystem::current_path().string();
++        request["cwd"] = cwd;
++        request["settings"] = settings();
++        /* The evaluator locks the flake from these fields, the same way
++           as for its other requests, then answers the JSON request. */
++        auto & overrides = request.at("overrides");
++        auto line = "installable\t" + cwd + "\t" + request.at("flake").get<std::string>() + "\t"
++                    + std::to_string(overrides.size());
++        for (auto & [path, ref] : overrides.items())
++            line += "\t" + path + "\t" + ref.get<std::string>();
++        line += "\t" + request.dump() + "\n";
++        if (std::count(line.begin(), line.end(), '\n') != 1)
++            return std::nullopt;
++        auto reply = sudoExchange(line);
++        if (!reply)
++            reply = exchange(line);
++        if (!reply->starts_with("ok\t")) {
++            debug("the resident evaluator failed: %s", *reply);
++            return std::nullopt;
++        }
++        auto answer = nlohmann::json::parse(reply->substr(3));
++        if (!answer.contains("ok")) {
++            debug("the resident evaluator passed: %s", answer.value("pass", answer.dump()));
++            return std::nullopt;
++        }
++        debug("answered by the resident evaluator");
++        return answer.at("ok");
++    } catch (std::exception & e) {
++        debug("asking the resident evaluator failed: %s", e.what());
++        return std::nullopt;
++    }
++}
++
++/** The request describing an installable, or nothing when the evaluator cannot answer it as asked. */
++std::optional<nlohmann::json> describeInstallable(InstallableFlake & installable, std::string_view kind)
++{
++    auto & lockFlags = installable.lockFlags;
++    if (lockFlags.recreateLockFile || !lockFlags.inputUpdates.empty() || lockFlags.commitLockFile
++        || lockFlags.referenceLockFilePath || lockFlags.outputLockFilePath)
++        return std::nullopt;
++    if (!installable.state->settings.pureEval)
++        return std::nullopt;
++    auto request = nlohmann::json{
++        {"kind", kind},
++        {"flake", installable.flakeRef.to_string()},
++        {"fragment", installable.fragment},
++        {"outputs", installable.extendedOutputsSpec.to_string()},
++        {"roles", installable.roles},
++        {"overrides", describe(lockFlags)},
++    };
++    if (installable.defaultFlakeSchemas)
++        request["schemas"] = installable.defaultFlakeSchemas->to_string();
++    return request;
++}
++
++} // namespace
++
++void exchangeMain()
++{
++    std::cout << exchange(drainFD(0)) << std::flush;
++}
++
++std::optional<DerivedPathsWithInfo> derivedPaths(InstallableFlake & installable)
++{
++    auto request = describeInstallable(installable, "paths");
++    if (!request)
++        return std::nullopt;
++    auto answer = ask(*request);
++    if (!answer)
++        return std::nullopt;
++    try {
++        auto & store = *installable.state->store;
++        auto & fetchSettings = installable.state->fetchSettings;
++        DerivedPathsWithInfo out;
++        for (auto & entry : *answer) {
++            ref<ExtraPathInfo> info = make_ref<ExtraPathInfo>();
++            if (entry.contains("attrPath"))
++                info = make_ref<ExtraPathInfoFlake>(
++                    ExtraPathInfoValue::Value{
++                        .priority = entry.contains("priority")
++                                        ? std::optional<NixInt::Inner>(entry.at("priority").get<NixInt::Inner>())
++                                        : std::nullopt,
++                        .attrPath = entry.at("attrPath").get<std::string>(),
++                        .extendedOutputsSpec = ExtendedOutputsSpec::parse(entry.at("outputs").get<std::string>()).second,
++                    },
++                    ExtraPathInfoFlake::Flake{
++                        .originalRef = parseFlakeRef(fetchSettings, entry.at("originalRef").get<std::string>()),
++                        .lockedRef = parseFlakeRef(fetchSettings, entry.at("lockedRef").get<std::string>()),
++                    });
++            out.push_back({.path = DerivedPath::parse(store, entry.at("path").get<std::string>()), .info = info});
++        }
++        return out;
++    } catch (std::exception &) {
++        return std::nullopt;
++    }
++}
++
++std::optional<UnresolvedApp> app(InstallableFlake & installable)
++{
++    auto request = describeInstallable(installable, "app");
++    if (!request)
++        return std::nullopt;
++    auto answer = ask(*request);
++    if (!answer)
++        return std::nullopt;
++    try {
++        auto & store = *installable.state->store;
++        std::vector<DerivedPath> context;
++        for (auto & c : answer->at("context"))
++            context.push_back(DerivedPath::parse(store, c.get<std::string>()));
++        return UnresolvedApp{App{
++            .context = std::move(context),
++            .program = answer->at("program").get<std::string>(),
++        }};
++    } catch (std::exception &) {
++        return std::nullopt;
++    }
++}
++
++Value * value(InstallableFlake & installable, EvalState & state)
++{
++    auto request = describeInstallable(installable, "value");
++    if (!request)
++        return nullptr;
++    auto answer = ask(*request);
++    if (!answer)
++        return nullptr;
++    try {
++        auto v = state.allocValue();
++        if (answer->contains("string")) {
++            NixStringContext context;
++            for (auto & c : answer->at("context"))
++                context.insert(NixStringContextElem::parse(c.get<std::string>()));
++            v->mkString(answer->at("string").get<std::string>(), context, state.mem);
++        } else
++            parseJSON(state, answer->at("json").dump(), *v);
++        return v;
++    } catch (std::exception &) {
++        return nullptr;
++    }
++}
++
++} // namespace nix::pnix
+diff --git a/src/libcmd/pnix-serve.cc b/src/libcmd/pnix-serve.cc
+new file mode 100644
+index 0000000..f6b4c47
+--- /dev/null
++++ b/src/libcmd/pnix-serve.cc
+@@ -0,0 +1,183 @@
++#include "nix/cmd/pnix.hh"
++#include "nix/cmd/installable-flake.hh"
++#include "nix/cmd/installable-value.hh"
++#include "nix/expr/eval.hh"
++#include "nix/expr/eval-settings.hh"
++#include "nix/expr/value-to-json.hh"
++#include "nix/fetchers/fetch-settings.hh"
++#include "nix/flake/flakeref.hh"
++#include "nix/flake/lockfile.hh"
++#include "nix/store/store-api.hh"
++#include "nix/util/config-global.hh"
++
++#include <nlohmann/json.hpp>
++
++namespace nix::pnix {
++
++nlohmann::json settings()
++{
++    /* Settings that never change what an evaluation returns: they shape
++       fetching and building, or how evaluation runs. */
++    static const StringSet neutral = {
++        "connect-timeout",
++        "stalled-download-timeout",
++        "download-attempts",
++        "http-connections",
++        "max-jobs",
++        "cores",
++        "max-silent-time",
++        "timeout",
++        "fallback",
++        "keep-going",
++        "keep-failed",
++        "builders",
++        "builders-use-substitutes",
++        "build-hook",
++        "log-lines",
++        "eval-cores",
++        "pure-eval",
++    };
++    std::map<std::string, Config::SettingInfo> all;
++    globalConfig.getSettings(all);
++    auto out = nlohmann::json::object();
++    for (auto & [name, info] : all)
++        if (!neutral.contains(name))
++            out[name] = info.value;
++    return out;
++}
++
++nlohmann::json describe(const flake::LockFlags & lockFlags)
++{
++    auto overrides = nlohmann::json::object();
++    for (auto & [path, ref] : lockFlags.inputOverrides)
++        overrides[flake::printInputAttrPath(path.get())] = ref.to_string();
++    return overrides;
++}
++
++namespace {
++
++/** Whether a value is data that JSON describes completely. */
++bool plainData(EvalState & state, Value & v, size_t depth = 0)
++{
++    if (depth > 10000)
++        return false;
++    state.forceValue(v, noPos);
++    auto t = v.type();
++    if (t == nInt || t == nFloat || t == nBool || t == nNull)
++        return true;
++    if (t == nString)
++        return !v.context();
++    if (t == nAttrs) {
++        if (state.isDerivation(v))
++            return false;
++        for (auto & attr : *v.attrs())
++            if (!plainData(state, *attr.value, depth + 1))
++                return false;
++        return true;
++    }
++    if (t == nList) {
++        for (auto elem : v.listView())
++            if (!plainData(state, *elem, depth + 1))
++                return false;
++        return true;
++    }
++    return false;
++}
++
++} // namespace
++
++std::string serve(ref<EvalState> state, const std::string & requestText)
++{
++    auto request = nlohmann::json::parse(requestText);
++    auto pass = [](std::string reason) { return nlohmann::json{{"pass", std::move(reason)}}.dump(); };
++
++    /* Evaluation here reads only the settings this process has, so the
++       answer is the caller's when each of them is the caller's too. */
++    auto & theirs = request.at("settings");
++    for (auto & [name, value] : settings().items())
++        if (!theirs.contains(name) || theirs.at(name) != value)
++            return pass("the evaluator runs with another value of " + name);
++
++    auto baseDir = request.at("cwd").get<std::string>();
++    auto flakeRef = parseFlakeRef(state->fetchSettings, request.at("flake").get<std::string>(), baseDir, true);
++
++    /* Never write a lock file from the evaluator: a flake whose lock is
++       not up to date is evaluated by the caller, which may update it. */
++    flake::LockFlags lockFlags{
++        .updateLockFile = false,
++        .writeLockFile = false,
++        .failOnUnlocked = false,
++    };
++    for (auto & [path, ref] : request.at("overrides").items())
++        lockFlags.inputOverrides.insert_or_assign(
++            flake::NonEmptyInputAttrPath::parse(path).value(),
++            parseFlakeRef(state->fetchSettings, ref.get<std::string>(), baseDir, true));
++
++    std::optional<FlakeRef> defaultFlakeSchemas;
++    if (request.contains("schemas"))
++        defaultFlakeSchemas = parseFlakeRef(state->fetchSettings, request.at("schemas").get<std::string>(), baseDir, true);
++
++    auto installable = make_ref<InstallableFlake>(
++        nullptr,
++        state,
++        std::move(flakeRef),
++        request.at("fragment").get<std::string>(),
++        ExtendedOutputsSpec::parse(request.at("outputs").get<std::string>()).second,
++        request.at("roles").get<StringSet>(),
++        lockFlags,
++        std::move(defaultFlakeSchemas));
++    /* The evaluation cache answers without evaluating, so nothing would
++       record what an answer depends on. */
++    installable->useEvalCache = false;
++    if (!installable->getLockedFlake()->flake.config.settings.empty())
++        return pass("the flake sets nixConfig, which the caller applies");
++
++    auto kind = request.at("kind").get<std::string>();
++    auto & store = *state->store;
++    nlohmann::json result;
++
++    if (kind == "paths") {
++        result = nlohmann::json::array();
++        for (auto & b : installable->toDerivedPaths()) {
++            auto entry = nlohmann::json{{"path", b.path.to_string(store)}};
++            if (auto info = std::dynamic_pointer_cast<const ExtraPathInfoFlake>(b.info.get_ptr())) {
++                if (info->value.priority)
++                    entry["priority"] = *info->value.priority;
++                entry["attrPath"] = info->value.attrPath;
++                entry["outputs"] = info->value.extendedOutputsSpec.to_string();
++                entry["originalRef"] = info->flake.originalRef.to_string();
++                entry["lockedRef"] = info->flake.lockedRef.to_string();
++            }
++            result.push_back(std::move(entry));
++        }
++    } else if (kind == "app") {
++        auto app = installable->toApp(*state);
++        auto context = nlohmann::json::array();
++        for (auto & c : app.unresolved.context)
++            context.push_back(c.to_string(store));
++        result = nlohmann::json{{"program", app.unresolved.program.string()}, {"context", std::move(context)}};
++    } else if (kind == "value") {
++        auto [v, pos] = installable->toValue(*state);
++        state->forceValue(*v, pos);
++        if (v->type() == nString && v->context()) {
++            /* A string that names store paths, such as an output path
++               for `nix eval --raw`: its context is kept with it. */
++            NixStringContext context;
++            copyContext(*v, context);
++            auto elems = nlohmann::json::array();
++            for (auto & c : context)
++                elems.push_back(c.to_string());
++            result = nlohmann::json{{"string", v->string_view()}, {"context", std::move(elems)}};
++        } else {
++            if (!plainData(*state, *v))
++                return pass("the value is not plain data");
++            NixStringContext context;
++            result = nlohmann::json{{"json", printValueAsJSON(*state, true, *v, pos, context, false)}};
++        }
++    } else
++        return pass("unknown kind of request");
++
++    return nlohmann::json{{"ok", std::move(result)}}.dump();
++}
++
++} // namespace nix::pnix
+diff --git a/src/libexpr-c/nix_api_expr.cc b/src/libexpr-c/nix_api_expr.cc
+index c426fd5..96aca31 100644
+--- a/src/libexpr-c/nix_api_expr.cc
++++ b/src/libexpr-c/nix_api_expr.cc
+@@ -149,6 +149,11 @@ bool nix_pnix_deps_enabled()
+     return nix::pnixdeps::enabled;
+ }
+ 
++bool nix_pnix_keep_values()
++{
++    return nix::pnixdeps::keepValues;
++}
++
+ nix_err nix_value_force_deep(nix_c_context * context, EvalState * state, nix_value * value)
+ {
+     if (context)
+diff --git a/src/libexpr-c/nix_api_expr.h b/src/libexpr-c/nix_api_expr.h
+index 05c912d..971f1c6 100644
+--- a/src/libexpr-c/nix_api_expr.h
++++ b/src/libexpr-c/nix_api_expr.h
+@@ -213,6 +213,9 @@ uint32_t nix_pnix_deps_unite(uint32_t a, uint32_t b);
+ /** @brief Whether dependency sets are recorded. */
+ bool nix_pnix_deps_enabled();
+ 
++/** @brief Whether kept values are taken across revisions (PNIX_KEEP_VALUES=1). */
++bool nix_pnix_keep_values();
++
+ /**
+  * @brief Forces the deep evaluation of a Nix value.
+  *
+diff --git a/src/libflake-c/meson.build b/src/libflake-c/meson.build
+index b1067a5..9bdad1f 100644
+--- a/src/libflake-c/meson.build
++++ b/src/libflake-c/meson.build
+@@ -22,6 +22,7 @@ deps_private_maybe_subproject = [
+   dependency('nix-fetchers'),
+   dependency('nix-expr'),
+   dependency('nix-flake'),
++  dependency('nix-cmd'),
+ ]
+ deps_public_maybe_subproject = [
+   dependency('nix-util-c'),
+diff --git a/src/libflake-c/nix_api_flake.cc b/src/libflake-c/nix_api_flake.cc
+index 2c9c452..b92af3b 100644
+--- a/src/libflake-c/nix_api_flake.cc
++++ b/src/libflake-c/nix_api_flake.cc
+@@ -9,6 +9,7 @@
+ #include "nix_api_fetchers.h"
+ 
+ #include "nix/flake/flake.hh"
++#include "nix/cmd/pnix.hh"
+ #include "nix/expr/eval.hh"
+ #include "nix/expr/pnix-deps.hh"
+ #include "nix/expr/nixexpr.hh"
+@@ -273,28 +274,11 @@ nix_value * nix_locked_flake_get_output_attrs(
+         auto v = nix_alloc_value(context, evalState);
+         auto outer = nix::EvalState::evalContext.pnixDeps;
+         nix::EvalState::evalContext.pnixDeps = 0;
++        if (nix::pnixdeps::keepValues)
++            nix::pnixdeps::newRequest();
+         nix::flake::callFlake(evalState->state, *lockedFlake->lockedFlake, *v->value);
+         auto own = nix::EvalState::evalContext.pnixDeps;
+         nix::pnixdeps::attach(*v->value, own);
+-        if (nix::pnixdeps::keepValues) {
+-            nix::pnixdeps::newRequest();
+-            /* Named by the checkout, not the revision, so that the
+-               next revision finds the values kept for this one. */
+-            /* Named by the checkout, not the revision, so that the next
+-               revision finds the values kept for this one; and by the
+-               inputs it is locked to, which events do not cover unless
+-               they are local: values are not kept across a change to the
+-               lock of another input. */
+-            if (auto key = nix::EvalState::pnixInputKey(lockedFlake->lockedFlake->flake.lockedRef.input)) {
+-                auto [structure, nodes] = pnixGraph(evalState->state.fetchSettings, *lockedFlake->lockedFlake);
+-                auto locks = nlohmann::json::object();
+-                for (auto & [nodeKey, node] : nodes)
+-                    locks[nodeKey] = node.local ? nlohmann::json("local") : node.attrs;
+-                nix::pnixdeps::nameSet(
+-                    *v->value,
+-                    nix::pnixdeps::rootFor(*key, *key + "\n" + structure.dump() + "\n" + locks.dump()));
+-            }
+-        }
+         nix::EvalState::evalContext.pnixDeps = nix::pnixdeps::unite(outer, own);
+         return v;
+     }
+@@ -426,6 +410,25 @@ nix_err nix_locked_flake_pnix_deps_of(
+     return pnixDeps(context, fetchSettings, evalState, lockedFlake, &only, callback, user_data);
+ }
+ 
++nix_err nix_pnix_serve(
++    nix_c_context * context,
++    EvalState * evalState,
++    const char * request,
++    nix_get_string_callback callback,
++    void * user_data)
++{
++    nix_clear_err(context);
++    try {
++        if (!evalState->ownedState)
++            throw nix::Error("the evaluator's state is not owned by the C API");
++        if (nix::pnixdeps::keepValues)
++            nix::pnixdeps::newRequest();
++        return call_nix_get_string_callback(
++            nix::pnix::serve(nix::ref<nix::EvalState>(evalState->ownedState), request), callback, user_data);
++    }
++    NIXC_CATCH_ERRS
++}
++
+ nix_err nix_locked_flake_pnix_deps_hold(
+     nix_c_context * context,
+     nix_fetchers_settings * fetchSettings,
+diff --git a/src/libflake-c/nix_api_flake.h b/src/libflake-c/nix_api_flake.h
+index a74a4c8..2ec771f 100644
+--- a/src/libflake-c/nix_api_flake.h
++++ b/src/libflake-c/nix_api_flake.h
+@@ -299,6 +299,19 @@ nix_err nix_locked_flake_pnix_deps_of(
+     nix_get_string_callback callback,
+     void * user_data);
+ 
++/**
++ * @brief Answer a request of pnix's commands about an installable with
++ * Nix's own code (InstallableFlake): the derivations it evaluates to, the
++ * program it runs, or its value when that is plain data. The answer is a
++ * JSON document with "ok" or "pass".
++ */
++nix_err nix_pnix_serve(
++    nix_c_context * context,
++    EvalState * evalState,
++    const char * request,
++    nix_get_string_callback callback,
++    void * user_data);
++
+ /**
+  * @brief Whether everything an earlier result was computed from (as
+  * described by nix_locked_flake_pnix_deps) is the same in this locked flake.
+diff --git a/src/libflake/flake.cc b/src/libflake/flake.cc
+index ae65c0f..f4953dc 100644
+--- a/src/libflake/flake.cc
++++ b/src/libflake/flake.cc
+@@ -1043,6 +1043,29 @@ void callFlake(EvalState & state, const LockedFlake & lockedFlake, Value & vRes)
+ 
+     Value * args[] = {vLocks, &vOverrides};
+     state.callFunction(**libFlakeState.vCallFlake, args, vRes, noPos);
++
++    /* A resident evaluator names the outputs, so that values it keeps for
++       one revision are found in the next (pnix-deps.hh): by the checkout,
++       not the revision, and by the locked versions of the inputs that are
++       not local, which events do not cover: nothing is taken across a
++       change to the lock of another input. A request can call more than
++       one flake (such as the default schemas), so the names of a request
++       are cleared where it starts (pnixdeps::newRequest), not here. */
++    if (pnixdeps::keepValues) {
++        if (auto key = EvalState::pnixInputKey(lockedFlake.flake.lockedRef.input)) {
++            auto lock = nlohmann::json::parse(lockFileStr);
++            for (auto & [_, node] : lock["nodes"].items())
++                if (node.contains("locked"))
++                    try {
++                        auto input = fetchers::Input::fromAttrs(state.fetchSettings, fetchers::jsonToAttrs(node["locked"]));
++                        if (EvalState::pnixInputKey(input))
++                            node["locked"] = "local";
++                    } catch (Error &) {
++                    }
++            state.forceAttrs(vRes, noPos, "while naming the outputs of a flake");
++            pnixdeps::nameSet(vRes, pnixdeps::rootFor(*key, *key + "\n" + lock.dump()));
++        }
++    }
+ }
+ 
+ std::optional<Fingerprint> LockedFlake::getFingerprint(Store & store, const fetchers::Settings & fetchSettings) const
+diff --git a/src/nix/eval.cc b/src/nix/eval.cc
+index 0cb9271..a5496bc 100644
+--- a/src/nix/eval.cc
++++ b/src/nix/eval.cc
+@@ -1,4 +1,6 @@
+ #include "nix/cmd/command-installable-value.hh"
++#include "nix/cmd/installable-flake.hh"
++#include "nix/cmd/pnix.hh"
+ #include "nix/main/common-args.hh"
+ #include "nix/main/shared.hh"
+ #include "nix/store/store-api.hh"
+@@ -78,7 +80,13 @@ struct CmdEval : MixJSON, InstallableValueCommand, MixReadOnlyOption
+ 
+         auto state = getEvalState();
+ 
+-        auto [v, pos] = installable->toValue(*state);
++        Value * v = nullptr;
++        PosIdx pos;
++        if (!writeTo && !drvLink)
++            if (auto flake = installable.dynamic_pointer_cast<InstallableFlake>())
++                v = pnix::value(*flake, *state);
++        if (!v)
++            std::tie(v, pos) = installable->toValue(*state);
+         state->forceValue(*v, pos);
+         NixStringContext context;
+ 
+diff --git a/src/nix/main.cc b/src/nix/main.cc
+index 33648fd..6652692 100644
+--- a/src/nix/main.cc
++++ b/src/nix/main.cc
+@@ -3,6 +3,7 @@
+ #include "nix/util/args/root.hh"
+ #include "nix/util/current-process.hh"
+ #include "nix/cmd/command.hh"
++#include "nix/cmd/pnix.hh"
+ #include "nix/main/common-args.hh"
+ #include "nix/expr/eval.hh"
+ #include "nix/expr/eval-settings.hh"
+@@ -425,6 +426,14 @@ static void terminateHandler()
+ 
+ void mainWrapped(int argc, char ** argv)
+ {
++#ifdef PNIX_EVALD_SERVER
++    pnix::evaldServer = PNIX_EVALD_SERVER;
++#endif
++    if (argc == 2 && std::string_view(argv[1]) == "__pnix-exchange") {
++        pnix::exchangeMain();
++        return;
++    }
++
+     savedArgv = argv;
+ 
+     /* The chroot helper needs to be run before any threads have been
+diff --git a/src/nix/meson.build b/src/nix/meson.build
+index 01601fb..9a6f607 100644
+--- a/src/nix/meson.build
++++ b/src/nix/meson.build
+@@ -99,7 +99,6 @@ subdir('nix-meson-build-support/generate-header')
+ 
+ nix_sources = [ config_priv_h ] + files(
+   'add-to-store.cc',
+-  'app.cc',
+   'build-trace.cc',
+   'build.cc',
+   'bundle.cc',

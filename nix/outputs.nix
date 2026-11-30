@@ -64,7 +64,6 @@ pnixos
       inherit (tools.${system})
         pnix-evald
         pnix-harness
-        pnix-nix
         pnix-darwin
         ;
     }

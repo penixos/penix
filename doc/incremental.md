@@ -315,6 +315,94 @@ Replaying the 40 commits with values kept across revisions: every answer
 matched a fresh evaluation, and evaluation took 1.5–3.6 s per commit with no
 growth over the replay (1.7–8 s without values kept).
 
+### Found later: values can reach data their set does not cover
+
+Taking values is off by default again (`PNIX_KEEP_VALUES=1` turns it on).
+After an edit to the value of an option in a module file, `nix eval` of
+that option, through one resident evaluator, kept returning the value from
+before the edit, and so did the `/etc` derivation built from it; the system
+derivation was right only because its answer was reused from its own,
+complete set.
+
+A value's set is what its thunk forced while it ran. A thunk can also reach
+data through pointers captured when it was made, without forcing anything
+that carries their dependencies. In the module system, `mapAttrs (n: v:
+v.value) …` makes each option's thunk inside a forcing that read the edited
+file, with a pointer to the definition; the option's thunk later follows
+the pointer, and the file's region event is in its maker's set, not its
+own. Answers are not affected: they take every event their request
+collected.
+
+The sound rule is that a thunk's evaluation starts from its creation
+context, what its maker had collected when it made it: everything a thunk
+can reach was reachable then. That needs a set per thunk. A thunk's two
+words are a garbage-collected environment and an expression; the
+environment's pointer cannot carry bits the collector does not understand,
+so the set goes on the environment (the collector of the forcing that
+created it: an environment's contents are fixed when it is made), and an
+application thunk made by a primop with a non-empty context becomes a
+closure over a two-value environment. Both cost memory on every
+environment, which has to be measured, and granularity has to be measured
+too: values made inside large forcings depend on more.
+
+What would have caught it is the test this document planned before taking
+values by default: generated edits to modules (change a value, add a
+definition, rename a file), each followed by evaluating every option and
+system, compared with a fresh evaluation. The replay over history compares
+only the system's derivation, which is answered from its complete set.
+
+## Step 5: one code path
+
+`one-code-path.patch`. pnix's `nix` used to be `pnix-nix`, a front end in
+Rust that recognized some commands and flags, resolved installables
+through the evaluator with its own reimplementation of Nix's attribute
+path rules, and ran the real `nix` on the result; anything else went to the
+real `nix`. Two implementations of what an installable means had to agree,
+and every flag and command was a case to keep in step with Nix.
+
+Now `bin/nix` is Nix. `InstallableFlake::toDerivedPaths`, `toApp` (moved
+from the `nix` command into libcmd) and `nix eval`'s value first ask the
+evaluator, sending what Nix computed for the installable: the flake
+reference, fragment, outputs, roles, input overrides and the caller's
+settings. The evaluator builds the same `InstallableFlake` and calls the
+same function (`nix_pnix_serve` in the C API), with the evaluation cache
+off so that evaluation records what an answer depends on. Anything it does
+not answer, the command evaluates itself, so errors, lock file updates and
+every flag are Nix's own.
+
+Settings are compared by name: a request carries the caller's settings,
+and the evaluator answers only when each setting it has is the caller's.
+Settings only the `nix` command registers (prompts, telemetry) cannot
+change an evaluation that runs without them, so there is no list of
+neutral settings to keep in step, apart from those that only shape fetching
+and building.
+
+The outputs of a flake are named in `callFlake`; a request may call more
+than one flake (Determinate's default flake schemas), so names are cleared
+where a request starts, not there. Under `sudo`, `nix` runs again as the
+user who ran `sudo` (`nix __pnix-exchange`) to ask that user's evaluator.
+
+`pnix-nix` (818 lines) is gone, and the evaluator lost the requests and the
+resolution code only it used (from 1,726 lines to 818).
+
+A nix-darwin system with Home Manager, `nix path-info --derivation` of the
+system, five runs each (median), values not taken:
+
+| | unchanged | after an edit to one setting |
+|---|---|---|
+| plain Nix | 0.12 s (its evaluation cache) | 6.25 s |
+| the front end, as deployed before (`36a1d74`) | 0.12 s | 6.05 s |
+| one code path | 0.11 s | 2.78 s |
+
+The front end as deployed predates keeping the values of files that cannot
+change (step 4), which is most of the difference after an edit.
+
+Answers are kept on disk in format `v2`: answers written by an evaluator
+that took values (format `v1`, before taking became opt-in) can depend on
+more than they say and are never read, and an evaluator that takes values
+keeps its answers apart (`v2-values`), so opting in cannot affect anyone
+who does not.
+
 ## The test: an oracle over history
 
 The last 40 commits of a private multi-host NixOS flake, replayed in order

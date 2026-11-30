@@ -34,7 +34,7 @@ binary cache stays usable.
 
 ```
 nix build .#pnix                pnix's Nix (bin/nix through the evaluator)
-nix build .#nix                  pnix's Nix without the front end
+nix build .#nix                  pnix's Nix without the evaluator
 nix run .#oracle                 compare .drv files against upstream Nix
 nix run .#bench                  benchmark against upstream Nix
 nix run .#cache-push -- DIR      sign pnix's packages into a static binary cache

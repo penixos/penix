@@ -33,30 +33,15 @@ let
       mainProgram = "pnix-plist-equal";
     };
   };
-  pnix-nix = pkgs.callPackage ../src/pnix-nix/package.nix {
-    inherit (nix) nix-cli;
-    inherit pnix-evald;
-  };
-  pnix =
-    pkgs.runCommand "pnix-${nix.nix-cli.version}"
-      {
-        inherit (nix.nix-cli) pname version;
-        passthru = nix.nix-cli.passthru or { };
-        meta = (nix.nix-cli.meta or { }) // {
-          mainProgram = "nix";
-        };
-      }
-      ''
-        mkdir -p $out/bin
-        for entry in ${nix.nix-cli}/*; do
-          [ "$(basename "$entry")" = bin ] || ln -s "$entry" $out/
-        done
-        for tool in ${nix.nix-cli}/bin/*; do
-          ln -s "$tool" $out/bin/
-        done
-        rm $out/bin/nix
-        ln -s ${lib.getExe pnix-nix} $out/bin/nix
-      '';
+  pnix = nix.nix-cli.overrideAttrs (old: {
+    pname = "pnix";
+    NIX_CFLAGS_COMPILE = "${
+      toString (old.NIX_CFLAGS_COMPILE or "")
+    } -DPNIX_EVALD_SERVER=\"${lib.getExe pnix-evald}\"";
+    meta = (old.meta or { }) // {
+      mainProgram = "nix";
+    };
+  });
 
   harnessCommand =
     command:
@@ -94,7 +79,6 @@ let
           lib.concatMapStringsSep " " (name: "${self}#packages.${pkgs.stdenv.hostPlatform.system}.${name}") [
             "pnix"
             "pnix-evald"
-            "pnix-nix"
           ]
         }
       fi
@@ -128,7 +112,6 @@ in
   inherit
     pnix-harness
     pnix-evald
-    pnix-nix
     pnix
     pnix-darwin
     ;
@@ -147,16 +130,14 @@ in
     inherit
       pnix-harness
       pnix-evald
-      pnix-nix
       pnix-darwin
       ;
-    pnix-nix-clippy = clippy pnix-nix;
     pnix-darwin-clippy = clippy pnix-darwin;
     pnix-harness-clippy = clippy pnix-harness;
     pnix-evald-clippy = clippy pnix-evald;
     rust-fmt = pkgs.runCommand "pnix-rust-fmt" { nativeBuildInputs = [ pkgs.rustfmt ]; } ''
       cd ${import ../src/rust-workspace.nix { inherit lib; }}
-      rustfmt --check --edition 2024 src/pnix-harness/src/main.rs src/pnix-evald/src/main.rs src/pnix-evald/src/bin/pnixos-rebuild.rs src/pnix-nix/src/main.rs src/pnix-darwin/src/main.rs
+      rustfmt --check --edition 2024 src/pnix-harness/src/main.rs src/pnix-evald/src/main.rs src/pnix-evald/src/bin/pnixos-rebuild.rs src/pnix-darwin/src/main.rs
       rustfmt --check --edition 2024 ${../src/pnix-units/main.rs} ${../src/pnix-etc/main.rs}
       touch $out
     '';

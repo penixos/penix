@@ -351,6 +351,26 @@ definition, rename a file), each followed by evaluating every option and
 system, compared with a fresh evaluation. The replay over history compares
 only the system's derivation, which is answered from its complete set.
 
+### Found later: a copy from a cache reads nothing
+
+`copies-of-local-files.patch`. Building `.#nix` after `.#pnix` in this
+repository, with a patch file edited in between, gave the derivation of the
+patch two edits earlier. `fetchToStore` keeps every copy in memory (by
+accessor and path) and in its SQLite cache (by fingerprint), and answers a
+repeated copy from them without reading. When the first copy of a local
+file was made by another request (another installable, another host in the
+same revision), the answer that hit the cache read nothing, so it did not
+depend on the file, and was reused after the file changed. Plain Nix is
+not affected: its process ends with the request.
+
+Files of a source whose reads are recorded are now copied without either
+cache, so the reads happen and are recorded; everything else keeps the
+caches. Answers moved to store format `v3`, so that none written before is
+reused. The replay over history could not see this: it builds one host,
+and its commits are clean, so each revision is mounted at its own path.
+The test that finds it asks one question that copies a file, then another
+that copies the same file, then edits the file and asks the second first.
+
 ## Step 5: one code path
 
 `one-code-path.patch`. pnix's `nix` used to be `pnix-nix`, a front end in

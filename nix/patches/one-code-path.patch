@@ -501,10 +501,10 @@ index 0000000..d8ab5b9
 +} // namespace nix::pnix
 diff --git a/src/libcmd/pnix-serve.cc b/src/libcmd/pnix-serve.cc
 new file mode 100644
-index 0000000..f6b4c47
+index 0000000..b56220a
 --- /dev/null
 +++ b/src/libcmd/pnix-serve.cc
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,189 @@
 +#include "nix/cmd/pnix.hh"
 +#include "nix/cmd/installable-flake.hh"
 +#include "nix/cmd/installable-value.hh"
@@ -543,6 +543,9 @@ index 0000000..f6b4c47
 +        "log-lines",
 +        "eval-cores",
 +        "pure-eval",
++        /* The evaluator answers only pure evaluations, whose lookup path
++           is empty whatever nix-path says. */
++        "nix-path",
 +    };
 +    std::map<std::string, Config::SettingInfo> all;
 +    globalConfig.getSettings(all);
@@ -601,9 +604,12 @@ index 0000000..f6b4c47
 +    /* Evaluation here reads only the settings this process has, so the
 +       answer is the caller's when each of them is the caller's too. */
 +    auto & theirs = request.at("settings");
++    std::string differing;
 +    for (auto & [name, value] : settings().items())
 +        if (!theirs.contains(name) || theirs.at(name) != value)
-+            return pass("the evaluator runs with another value of " + name);
++            differing += (differing.empty() ? "" : ", ") + name;
++    if (!differing.empty())
++        return pass("the evaluator runs with other values of " + differing);
 +
 +    auto baseDir = request.at("cwd").get<std::string>();
 +    auto flakeRef = parseFlakeRef(state->fetchSettings, request.at("flake").get<std::string>(), baseDir, true);

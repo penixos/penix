@@ -21,6 +21,7 @@ let
     ./patches/keep-dev-environment.patch
     ./patches/values-across-revisions.patch
     ./patches/one-code-path.patch
+    ./patches/copies-of-local-files.patch
   ];
 
   withoutSentry = old: {

@@ -127,10 +127,18 @@ drops its in-memory values when it grows past its limit instead of exiting.
 - **Parallel evaluation.** Workers force thunks for each other; the set of a
   thunk a worker finishes reaches whoever waits on it through the result.
 - **Granularity in the module system.** Every option's merged value looks at
-  every module's definitions to find the ones for it. Early cutoff on named
-  values is what keeps an edit to one module from invalidating every option:
-  the module's attribute names and the definitions of untouched options come
-  out the same.
+  every module's definitions to find the ones for it. If dependencies are on
+  files, a change to one setting in a host's module is a change to a file
+  every option looked at, and every option is evaluated again: only edits
+  that parse to the same expression (comments, formatting) and edits to
+  files an answer never read are reused. Reusing the untouched options
+  needs dependencies below the file, on the parts of a local file's
+  expression that evaluation looked at: an attribute set's names, and each
+  attribute's own subexpression, by hash. Editing `services.openssh.ports`
+  then changes that attribute's subexpression and nothing else a merge of
+  another option saw. Remote inputs need none of this, so the events come
+  only from the few local files of a configuration. Recording them is the
+  part of the prototype that decides whether a settings edit becomes cheap.
 
 ## The test: an oracle over history
 

@@ -657,7 +657,8 @@ fn collect_garbage() -> Option<u64> {
 /// How large an evaluator may stay between requests: PNIX_EVALD_MAX_RESIDENT_MIB,
 /// or a quarter of the machine's memory, between 2 and 4 GiB. Above it, the
 /// evaluator collects garbage once it has answered, and exits only if what it
-/// still holds is above it too; answers it kept are on disk.
+/// still holds is above it too; answers it kept are on disk. With
+/// PNIX_EVALD_LOG_LIVE=1 it collects after every request and logs what it holds.
 fn resident_limit() -> u64 {
     const GIB: u64 = 1 << 30;
     if let Some(mib) = std::env::var("PNIX_EVALD_MAX_RESIDENT_MIB")
@@ -705,6 +706,7 @@ fn serve(socket: &Path) -> Result<(), String> {
         .and_then(|s| s.parse().ok())
         .map_or(IDLE_EXIT, Duration::from_secs);
     let limit = resident_limit();
+    let log_live = std::env::var_os("PNIX_EVALD_LOG_LIVE").is_some_and(|v| v == "1");
     LAST_ACTIVITY.store(now_secs(), Ordering::SeqCst);
     let watched = socket.to_owned();
     std::thread::spawn(move || {
@@ -736,7 +738,7 @@ fn serve(socket: &Path) -> Result<(), String> {
         if !keep_going {
             break;
         }
-        if resident_bytes().is_some_and(|bytes| bytes > limit) {
+        if log_live || resident_bytes().is_some_and(|bytes| bytes > limit) {
             let live = collect_garbage();
             if live.is_none_or(|bytes| bytes > limit) {
                 eprintln!(

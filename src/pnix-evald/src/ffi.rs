@@ -139,6 +139,17 @@ unsafe extern "C" {
         callback: nix_get_string_callback,
         user_data: *mut c_void,
     ) -> nix_err;
+    pub fn nix_locked_flake_pnix_deps_of(
+        context: *mut nix_c_context,
+        fetch_settings: *mut nix_fetchers_settings,
+        state: *mut EvalState,
+        locked: *mut nix_locked_flake,
+        set: u32,
+        callback: nix_get_string_callback,
+        user_data: *mut c_void,
+    ) -> nix_err;
+    pub fn nix_pnix_deps_take() -> u32;
+    pub fn nix_pnix_deps_unite(a: u32, b: u32) -> u32;
     pub fn nix_locked_flake_pnix_deps_hold(
         context: *mut nix_c_context,
         fetch_settings: *mut nix_fetchers_settings,

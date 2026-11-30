@@ -162,7 +162,80 @@ which also is not sound (a copied value loses its set, and an address can be
 reused after collection). Strings, lists and functions need room for a set
 in the value itself, which removes the side table and its cost.
 
+### Why a side table keyed by address is sound
+
+A set is attached to the thunk that was forced, at its address, and every
+use of a forced value goes through `force`, which adds the value's set to
+the user's collector. A copy of a value is made by reading it, so the set of
+the original reaches the collector of whatever holds the copy, and that
+collector ends up on the thunk that produced it. A value inside a list or an
+attribute set is reached through the container, whose set covers what built
+it. An address reused after a collection keeps a stale set, which only adds
+dependencies: a needless evaluation, never a wrong answer. What remains is
+a use that bypasses `force`; the oracle over history is what finds those.
+
+## Step 3, measured: answers depend on what they used
+
+`dependencies-per-value.patch` names every event by its source (a read, the
+use of a whole tree, the use of metadata), and the evaluator collects, for
+each answer, the set used from the start of selecting the installable to
+the end of computing the answer; `nix_locked_flake_pnix_deps_of` describes
+that set in the format answers were already checked with. A flake with two
+NixOS hosts, a shared module and a check that copies the whole repository,
+building one host after each commit (every answer compared with a fresh
+evaluation by plain `nix`, all identical):
+
+| commit | host a | host b |
+|---|---|---|
+| host b changes a setting | reused, 0.31 s | evaluated, 1.27 s |
+| the shared module changes | evaluated, 1.24 s | evaluated, 1.41 s |
+| host a changes only a comment | evaluated, 1.44 s | reused, 0.34 s |
+| a new file at the root | reused, 0.33 s | reused, 0.24 s |
+
+With dependencies per source, every one of these commits evaluated both
+hosts again (1.1–1.7 s each): the check's use of the whole tree, and every
+file any answer read, counted for all of them. Evaluation with the sets
+recorded takes as long as without, once statistics are not counted on the
+hot path.
+
+## Step 4: dependencies below the file, and values across revisions
+
+A read of a local file is one event, so every value computed from any part
+of a host's module depends on the whole module, and the module system
+looks at every module for every option. Two changes make a settings edit
+cheap.
+
+**Events on what evaluation looked at.** A local file's expression splits
+into regions that are evaluated together: an attribute's value, a list
+element or a function argument that becomes a thunk is a region of its own;
+everything else belongs to the region around it, literals and variable
+references included, because they are not thunks and reach their users
+directly. Forcing a thunk whose code is in a local file is an event named by
+the file, the node and a hash of its region with the lazy children left out
+(their own forcing records them); so is evaluating a local function's body
+and a local file's top level. Editing `services.openssh.ports` then changes
+that attribute's region and nothing else: the attribute names of every
+enclosing set are the same, so the merges of every other option still
+hold. Positions are part of a region only where evaluation can see them
+(`unsafeGetAttrPos`, `__curPos`).
+
+**Values across revisions.** The resident evaluator keeps the values of
+named attribute paths (`nixosConfigurations.a.config.services.openssh`) of
+the last revisions it evaluated, with their sets; garbage collection between
+requests (`f2e5181ed`) bounds what that costs. Forcing a named value in a
+new revision first checks its set against the new sources, as answers are
+checked; when it holds, the thunk takes the old value instead of being
+evaluated. Kept values are functions as much as data, which is why they
+stay in memory rather than on disk; the disk keeps answers.
+
 ## The test: an oracle over history
+
+The last 40 commits of a private multi-host NixOS flake, replayed in order
+against one resident evaluator, building one host's system after each
+commit and comparing with a fresh evaluation by plain `nix`: 40 identical,
+none different. Commits that did not touch what that host read were
+answered in about 0.8 s, the others evaluated in 4–8 s (a commit that bumps
+an input changes the lock file, and nothing is reused across that).
 
 For many revisions of real flakes (this repository, public multi-host NixOS
 flakes) and generated edits to their modules (change a value, add an option

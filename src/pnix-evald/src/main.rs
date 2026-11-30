@@ -320,11 +320,15 @@ impl Evaluator {
                     }
                 }
                 let mut found = Vec::new();
+                let mut used = vec![0u32; fragments.len()];
                 for (i, path) in paths.iter().enumerate() {
                     if answers[i].is_some() {
                         continue;
                     }
-                    match ev.find(outputs, path)? {
+                    nix_pnix_deps_take();
+                    let selected = ev.find(outputs, path)?;
+                    used[i] = nix_pnix_deps_take();
+                    match selected {
                         Some((value, schema)) => found.push((i, value, schema)),
                         None => {
                             answers[i] =
@@ -336,6 +340,7 @@ impl Evaluator {
                     ev.force_drv_paths(found.iter().map(|(_, value, _)| *value));
                 }
                 for (i, value, schema) in found {
+                    nix_pnix_deps_take();
                     let result = match mode {
                         Mode::Build => ev.build_target(value),
                         Mode::Raw => ev.coerce_to_string(value).map(Resolved::Raw),
@@ -346,6 +351,7 @@ impl Evaluator {
                         }
                     };
                     nix_value_decref(ev.ctx, value);
+                    used[i] = nix_pnix_deps_unite(used[i], nix_pnix_deps_take());
                     let answer = result.unwrap_or_else(Resolved::Pass);
                     if matches!(
                         answer,
@@ -355,18 +361,20 @@ impl Evaluator {
                     }
                     answers[i] = Some(answer);
                 }
-                let deps: Option<Rc<str>> = if stored && !fresh.is_empty() {
-                    ev.deps(flake.locked).ok().map(Rc::from)
-                } else {
-                    None
-                };
-                if let (Some(dir), Some(deps)) = (std::env::var_os("PNIX_EVALD_DEPS_DIR"), &deps) {
-                    let _ = std::fs::write(
-                        Path::new(&dir).join(format!("{}.json", now_secs())),
-                        deps.as_bytes(),
-                    );
-                }
                 for i in fresh {
+                    let deps: Option<Rc<str>> = if stored {
+                        ev.deps(flake.locked, used[i]).ok().map(Rc::from)
+                    } else {
+                        None
+                    };
+                    if let (Some(dir), Some(deps)) =
+                        (std::env::var_os("PNIX_EVALD_DEPS_DIR"), &deps)
+                    {
+                        let _ = std::fs::write(
+                            Path::new(&dir).join(format!("{}-{i}.json", now_secs())),
+                            deps.as_bytes(),
+                        );
+                    }
                     let answer = answers[i].clone().expect("answered");
                     let is_build = matches!(answer, Resolved::Build { .. });
                     if let Some(fp) = &flake.fingerprint {
@@ -414,14 +422,17 @@ impl Evaluator {
         }
     }
 
-    fn deps(&self, locked: *mut nix_locked_flake) -> Result<String, String> {
+    /// What an answer was computed from: the reads, whole trees and
+    /// metadata among the events of the dependency set it used.
+    fn deps(&self, locked: *mut nix_locked_flake, used: u32) -> Result<String, String> {
         let mut out = String::new();
         self.check(unsafe {
-            nix_locked_flake_pnix_deps(
+            nix_locked_flake_pnix_deps_of(
                 self.ctx,
                 self.fetch_settings,
                 self.state,
                 locked,
+                used,
                 collect_string,
                 (&mut out as *mut String).cast(),
             )

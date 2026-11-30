@@ -1,11 +1,82 @@
-Dependencies per value (prototype, recording only; PNIX_DEPS=1).
+Dependencies per value, and answers that depend on exactly what they used.
 
 While a thunk is forced, the fiber's evaluation context collects the
-reads of local sources and the dependency sets of the values it uses;
-the thunk's result keeps the set (in the upper half of the first word
-for values whose payload fits in the second, in a side table otherwise),
-and using the result adds its set to the user's collector.
+events it causes (a read of a local source, the use of a source's whole
+tree or metadata, each named by the source's store path) and the
+dependency sets of the values it uses; the thunk's result keeps the set
+(in the upper half of the first word for values whose payload fits in
+the second, in a side table otherwise), and using the result adds its
+set to the user's collector. Sets are recorded while reads are
+recorded, unless PNIX_DEPS=0; the C API takes the collected set
+(nix_pnix_deps_take) and describes what one set used
+(nix_locked_flake_pnix_deps_of).
 
+diff --git a/src/libexpr-c/nix_api_expr.cc b/src/libexpr-c/nix_api_expr.cc
+index 0d85c0f..d3efe23 100644
+--- a/src/libexpr-c/nix_api_expr.cc
++++ b/src/libexpr-c/nix_api_expr.cc
+@@ -3,6 +3,7 @@
+ #include <string>
+ 
+ #include "nix/expr/eval.hh"
++#include "nix/expr/pnix-deps.hh"
+ #include "nix/expr/parallel-eval.hh"
+ #include "nix/expr/eval-gc.hh"
+ #include "nix/store/globals.hh"
+@@ -124,10 +125,28 @@ nix_err nix_eval_state_pnix_record_reads(nix_c_context * context, EvalState * st
+         context->last_err_code = NIX_OK;
+     try {
+         state->state.pnixReads->enabled = true;
++        nix::pnixdeps::enabled = std::getenv("PNIX_DEPS") == nullptr || std::string(std::getenv("PNIX_DEPS")) != "0";
+     }
+     NIXC_CATCH_ERRS
+ }
+ 
++uint32_t nix_pnix_deps_take()
++{
++    auto set = nix::EvalState::evalContext.pnixDeps;
++    nix::EvalState::evalContext.pnixDeps = 0;
++    return set;
++}
++
++uint32_t nix_pnix_deps_unite(uint32_t a, uint32_t b)
++{
++    return nix::pnixdeps::unite(a, b);
++}
++
++bool nix_pnix_deps_enabled()
++{
++    return nix::pnixdeps::enabled;
++}
++
+ nix_err nix_value_force_deep(nix_c_context * context, EvalState * state, nix_value * value)
+ {
+     if (context)
+diff --git a/src/libexpr-c/nix_api_expr.h b/src/libexpr-c/nix_api_expr.h
+index c0496b5..05c912d 100644
+--- a/src/libexpr-c/nix_api_expr.h
++++ b/src/libexpr-c/nix_api_expr.h
+@@ -199,6 +199,20 @@ nix_err nix_values_force_parallel(nix_c_context * context, EvalState * state, ni
+  */
+ nix_err nix_eval_state_pnix_record_reads(nix_c_context * context, EvalState * state);
+ 
++/**
++ * @brief The dependency set the current thread collected since the last
++ * call, which is then reset. 0 is the empty set. Sets are recorded only
++ * while reads are recorded (nix_eval_state_pnix_record_reads), unless
++ * PNIX_DEPS=0.
++ */
++uint32_t nix_pnix_deps_take();
++
++/** @brief The union of two dependency sets. */
++uint32_t nix_pnix_deps_unite(uint32_t a, uint32_t b);
++
++/** @brief Whether dependency sets are recorded. */
++bool nix_pnix_deps_enabled();
++
+ /**
+  * @brief Forces the deep evaluation of a Nix value.
+  *
 diff --git a/src/libexpr/eval.cc b/src/libexpr/eval.cc
 index de5ef66..1da7733 100644
 --- a/src/libexpr/eval.cc
@@ -117,10 +188,28 @@ index 493ef78..a78b477 100644
  
  [[gnu::always_inline]]
 diff --git a/src/libexpr/include/nix/expr/eval.hh b/src/libexpr/include/nix/expr/eval.hh
-index 00890e8..02a5052 100644
+index 00890e8..118b866 100644
 --- a/src/libexpr/include/nix/expr/eval.hh
 +++ b/src/libexpr/include/nix/expr/eval.hh
-@@ -1262,6 +1262,12 @@ public:
+@@ -440,6 +440,17 @@ public:
+          */
+         std::shared_ptr<SourceAccessor> source;
+         std::string name;
++        /**
++         * The store path the source is mounted at, which names its
++         * events in dependency sets (pnix-deps.hh).
++         */
++        std::string storePath;
++
++        /** Note that the whole tree was used. */
++        void noteWhole();
++
++        /** Note that the metadata was used. */
++        void noteMeta();
+     };
+ 
+     struct PnixReads
+@@ -1262,6 +1273,12 @@ public:
      struct EvalContext
      {
          std::shared_ptr<const Provenance> provenance;
@@ -147,10 +236,10 @@ index 83661f1..7f200de 100644
    'gc-small-vector.hh',
 diff --git a/src/libexpr/include/nix/expr/pnix-deps.hh b/src/libexpr/include/nix/expr/pnix-deps.hh
 new file mode 100644
-index 0000000..2de5731
+index 0000000..f611e35
 --- /dev/null
 +++ b/src/libexpr/include/nix/expr/pnix-deps.hh
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,54 @@
 +#pragma once
 +///@file
 +/**
@@ -162,7 +251,9 @@ index 0000000..2de5731
 + */
 +
 +#include <cstdint>
++#include <string>
 +#include <string_view>
++#include <vector>
 +
 +namespace nix {
 +struct Value;
@@ -195,6 +286,9 @@ index 0000000..2de5731
 +
 +/** Add `s` to what a forced value carries. */
 +void attach(Value & v, Set s);
++
++/** The keys of a set's events. */
++std::vector<std::string> events(Set s);
 +
 +/** Print counts to stderr (PNIX_DEPS_STATS). */
 +void report();
@@ -245,7 +339,7 @@ index f2005e9..1e3273b 100644
    'get-drvs.cc',
    'json-to-value.cc',
 diff --git a/src/libexpr/paths.cc b/src/libexpr/paths.cc
-index fa9bd03..5c0e193 100644
+index fa9bd03..52fc101 100644
 --- a/src/libexpr/paths.cc
 +++ b/src/libexpr/paths.cc
 @@ -1,5 +1,6 @@
@@ -260,17 +354,73 @@ index fa9bd03..5c0e193 100644
      void note(std::string key, std::string digest)
      {
 +        if (pnixdeps::enabled)
-+            EvalState::evalContext.pnixDeps =
-+                pnixdeps::unite(EvalState::evalContext.pnixDeps, pnixdeps::event(key + "=" + digest));
++            EvalState::evalContext.pnixDeps = pnixdeps::unite(
++                EvalState::evalContext.pnixDeps, pnixdeps::event(log->storePath + "\x1fR\x1f" + key + "\x1f" + digest));
          std::lock_guard lock(log->mutex);
          log->reads.emplace(std::move(key), std::move(digest));
      }
+@@ -107,6 +111,24 @@ struct PnixRecordingAccessor : ForwardingSourceAccessor
+ 
+ } // namespace
+ 
++void EvalState::PnixReadLog::noteWhole()
++{
++    if (pnixdeps::enabled)
++        EvalState::evalContext.pnixDeps =
++            pnixdeps::unite(EvalState::evalContext.pnixDeps, pnixdeps::event(storePath + "\x1fW"));
++    std::lock_guard lock(mutex);
++    whole = true;
++}
++
++void EvalState::PnixReadLog::noteMeta()
++{
++    if (pnixdeps::enabled)
++        EvalState::evalContext.pnixDeps =
++            pnixdeps::unite(EvalState::evalContext.pnixDeps, pnixdeps::event(storePath + "\x1fM"));
++    std::lock_guard lock(mutex);
++    meta = true;
++}
++
+ std::optional<std::string> EvalState::pnixInputKey(const fetchers::Input & input)
+ {
+     auto type = input.getType();
+@@ -142,10 +164,8 @@ EvalState::PnixMentionTargets EvalState::pnixMentionTargets()
+ void EvalState::pnixNoteMention(const PnixMentionTargets & targets, std::string_view text)
+ {
+     for (auto & [hashPart, log] : targets)
+-        if (text.find(hashPart) != text.npos) {
+-            std::lock_guard lock(log->mutex);
+-            log->whole = true;
+-        }
++        if (text.find(hashPart) != text.npos)
++            log->noteWhole();
+ }
+ 
+ std::shared_ptr<EvalState::PnixReadLog> EvalState::pnixReadLog(std::string_view storePath)
+@@ -199,8 +219,7 @@ StorePath EvalState::devirtualize(const StorePath & path, StringMap * rewrites)
+ {
+     if (auto mount = storeFS->getMount(CanonPath(store->printStorePath(path)))) {
+         if (auto log = pnixReadLog(store->printStorePath(path))) {
+-            std::lock_guard lock(log->mutex);
+-            log->whole = true;
++            log->noteWhole();
+             if (log->source)
+                 mount = log->source;
+         }
+@@ -286,6 +305,7 @@ StorePath EvalState::mountInput(
+             log = std::make_shared<PnixReadLog>();
+             log->source = accessor.get_ptr();
+             log->name = input.getName();
++            log->storePath = store->printStorePath(storePath);
+         }
+         pnixLog = log;
+         storeFS->mount(
 diff --git a/src/libexpr/pnix-deps.cc b/src/libexpr/pnix-deps.cc
 new file mode 100644
-index 0000000..59f0e24
+index 0000000..68478d8
 --- /dev/null
 +++ b/src/libexpr/pnix-deps.cc
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,189 @@
 +#include "nix/expr/pnix-deps.hh"
 +#include "nix/expr/value.hh"
 +
@@ -309,6 +459,15 @@ index 0000000..59f0e24
 +}
 +
 +std::atomic<uint64_t> nrUnions{0}, nrUnionMisses{0}, nrAttached{0}, nrAttachedSide{0}, nrSideLookups{0};
++
++/* Counting shares cache lines between threads, so only when asked. */
++const bool counting = std::getenv("PNIX_DEPS_STATS") != nullptr;
++
++void count(std::atomic<uint64_t> & counter)
++{
++    if (counting)
++        counter.fetch_add(1, std::memory_order_relaxed);
++}
 +
 +/* Values whose first word has no room for a set keep it here, keyed by
 +   address. A bitmap in front of the table answers "no set" without a
@@ -374,6 +533,19 @@ index 0000000..59f0e24
 +}
 +
 +
++std::vector<std::string> events(Set s)
++{
++    auto & r = registry();
++    std::lock_guard lock(r.mutex);
++    std::vector<std::string> byId(r.events.size());
++    for (auto & [key, id] : r.events)
++        byId[id] = key;
++    std::vector<std::string> out;
++    for (auto id : r.sets[s])
++        out.push_back(byId[id]);
++    return out;
++}
++
 +Set event(std::string_view key)
 +{
 +    uint32_t id;
@@ -388,14 +560,14 @@ index 0000000..59f0e24
 +
 +Set uniteSlow(Set a, Set b)
 +{
-+    nrUnions.fetch_add(1, std::memory_order_relaxed);
++    count(nrUnions);
 +    if (a > b)
 +        std::swap(a, b);
 +    thread_local std::unordered_map<uint64_t, Set> memo;
 +    uint64_t key = (uint64_t(a) << 32) | b;
 +    if (auto i = memo.find(key); i != memo.end())
 +        return i->second;
-+    nrUnionMisses.fetch_add(1, std::memory_order_relaxed);
++    count(nrUnionMisses);
 +    std::vector<uint32_t> merged;
 +    {
 +        auto & r = registry();
@@ -416,7 +588,7 @@ index 0000000..59f0e24
 +        return v.pnixInlineDeps();
 +    if (!(filter[filterIndex(&v) / 64].load(std::memory_order_relaxed) >> (filterIndex(&v) % 64) & 1))
 +        return 0;
-+    nrSideLookups.fetch_add(1, std::memory_order_relaxed);
++    count(nrSideLookups);
 +    Set s = 0;
 +    side.cvisit(&v, [&](auto & kv) { s = kv.second; });
 +    return s;
@@ -426,15 +598,165 @@ index 0000000..59f0e24
 +{
 +    if (s == 0)
 +        return;
-+    nrAttached.fetch_add(1, std::memory_order_relaxed);
++    count(nrAttached);
 +    if (v.pnixInlineDepsOk()) {
 +        v.pnixSetInlineDeps(unite(v.pnixInlineDeps(), s));
 +        return;
 +    }
-+    nrAttachedSide.fetch_add(1, std::memory_order_relaxed);
++    count(nrAttachedSide);
 +    auto i = filterIndex(&v);
 +    filter[i / 64].fetch_or(uint64_t(1) << (i % 64), std::memory_order_relaxed);
 +    side.insert_or_visit({&v, s}, [&](auto & kv) { kv.second = unite(kv.second, s); });
 +}
 +
 +} // namespace nix::pnixdeps
+diff --git a/src/libexpr/primops.cc b/src/libexpr/primops.cc
+index d1275bd..b4024c4 100644
+--- a/src/libexpr/primops.cc
++++ b/src/libexpr/primops.cc
+@@ -1395,10 +1395,8 @@ static void prim_pnixMeta(EvalState & state, const PosIdx pos, Value ** args, Va
+     if (state.pnixReads->enabled) {
+         NixStringContext context;
+         auto source = state.forceString(*args[0], context, pos, "while evaluating the first argument passed to builtins.pnixMeta");
+-        if (auto log = state.pnixReadLog(source)) {
+-            std::lock_guard lock(log->mutex);
+-            log->meta = true;
+-        }
++        if (auto log = state.pnixReadLog(source))
++            log->noteMeta();
+     }
+     state.forceValue(*args[1], pos);
+     v = *args[1];
+@@ -2969,10 +2967,8 @@ static void prim_toFile(EvalState & state, const PosIdx pos, Value ** args, Valu
+ 
+     for (auto c : context) {
+         if (auto p = std::get_if<NixStringContextElem::Opaque>(&c.raw)) {
+-            if (auto log = state.pnixReadLog(state.store->printStorePath(p->path))) {
+-                std::lock_guard lock(log->mutex);
+-                log->whole = true;
+-            }
++            if (auto log = state.pnixReadLog(state.store->printStorePath(p->path)))
++                log->noteWhole();
+             refs.insert(p->path);
+         } else if (auto p = std::get_if<NixStringContextElem::Path>(&c.raw)) {
+             if (contents.find(p->storePath.to_string()) != contents.npos) {
+diff --git a/src/libflake-c/nix_api_flake.cc b/src/libflake-c/nix_api_flake.cc
+index 8f3684c..89c3ccf 100644
+--- a/src/libflake-c/nix_api_flake.cc
++++ b/src/libflake-c/nix_api_flake.cc
+@@ -9,6 +9,9 @@
+ #include "nix_api_fetchers.h"
+ 
+ #include "nix/flake/flake.hh"
++#include "nix/expr/eval.hh"
++#include "nix/expr/pnix-deps.hh"
++#include <set>
+ #include "nix/fetchers/attrs.hh"
+ #include "nix/fetchers/fetch-to-store.hh"
+ #include "nix/fetchers/input-cache.hh"
+@@ -263,7 +266,12 @@ nix_value * nix_locked_flake_get_output_attrs(
+     nix_clear_err(context);
+     try {
+         auto v = nix_alloc_value(context, evalState);
++        auto outer = nix::EvalState::evalContext.pnixDeps;
++        nix::EvalState::evalContext.pnixDeps = 0;
+         nix::flake::callFlake(evalState->state, *lockedFlake->lockedFlake, *v->value);
++        auto own = nix::EvalState::evalContext.pnixDeps;
++        nix::pnixdeps::attach(*v->value, own);
++        nix::EvalState::evalContext.pnixDeps = nix::pnixdeps::unite(outer, own);
+         return v;
+     }
+     NIXC_CATCH_ERRS_NULL
+@@ -288,11 +296,12 @@ nix_err nix_locked_flake_get_fingerprint(
+     NIXC_CATCH_ERRS
+ }
+ 
+-nix_err nix_locked_flake_pnix_deps(
++static nix_err pnixDeps(
+     nix_c_context * context,
+     nix_fetchers_settings * fetchSettings,
+     EvalState * evalState,
+     nix_locked_flake * lockedFlake,
++    const std::set<std::string> * only,
+     nix_get_string_callback callback,
+     void * user_data)
+ {
+@@ -319,11 +328,14 @@ nix_err nix_locked_flake_pnix_deps(
+                         std::lock_guard lock(log->mutex);
+                         if (!log->inputs.contains(*inputKey))
+                             continue;
++                        auto has = [&](const std::string & event) { return !only || only->contains(event); };
+                         for (auto & [k, d] : log->reads)
+-                            reads[k] = d;
+-                        whole |= log->whole;
+-                        meta |= log->meta;
+-                        if (log->whole && !source) {
++                            if (has(log->storePath + "\x1fR\x1f" + k + "\x1f" + d))
++                                reads[k] = d;
++                        bool usedWhole = log->whole && has(log->storePath + "\x1fW");
++                        whole |= usedWhole;
++                        meta |= log->meta && has(log->storePath + "\x1fM");
++                        if (usedWhole && !source) {
+                             source = log->source;
+                             name = log->name;
+                         }
+@@ -345,6 +357,33 @@ nix_err nix_locked_flake_pnix_deps(
+     NIXC_CATCH_ERRS
+ }
+ 
++nix_err nix_locked_flake_pnix_deps(
++    nix_c_context * context,
++    nix_fetchers_settings * fetchSettings,
++    EvalState * evalState,
++    nix_locked_flake * lockedFlake,
++    nix_get_string_callback callback,
++    void * user_data)
++{
++    return pnixDeps(context, fetchSettings, evalState, lockedFlake, nullptr, callback, user_data);
++}
++
++nix_err nix_locked_flake_pnix_deps_of(
++    nix_c_context * context,
++    nix_fetchers_settings * fetchSettings,
++    EvalState * evalState,
++    nix_locked_flake * lockedFlake,
++    uint32_t set,
++    nix_get_string_callback callback,
++    void * user_data)
++{
++    if (!nix::pnixdeps::enabled)
++        return pnixDeps(context, fetchSettings, evalState, lockedFlake, nullptr, callback, user_data);
++    auto events = nix::pnixdeps::events(set);
++    std::set<std::string> only(events.begin(), events.end());
++    return pnixDeps(context, fetchSettings, evalState, lockedFlake, &only, callback, user_data);
++}
++
+ nix_err nix_locked_flake_pnix_deps_hold(
+     nix_c_context * context,
+     nix_fetchers_settings * fetchSettings,
+diff --git a/src/libflake-c/nix_api_flake.h b/src/libflake-c/nix_api_flake.h
+index ee718dc..a74a4c8 100644
+--- a/src/libflake-c/nix_api_flake.h
++++ b/src/libflake-c/nix_api_flake.h
+@@ -284,6 +284,21 @@ nix_err nix_locked_flake_pnix_deps(
+     nix_get_string_callback callback,
+     void * user_data);
+ 
++/**
++ * @brief Like nix_locked_flake_pnix_deps, limited to what one dependency
++ * set (nix_pnix_deps_take) used: the reads, whole trees and metadata among
++ * its events. Without dependency sets, the same as
++ * nix_locked_flake_pnix_deps.
++ */
++nix_err nix_locked_flake_pnix_deps_of(
++    nix_c_context * context,
++    nix_fetchers_settings * fetchSettings,
++    EvalState * evalState,
++    nix_locked_flake * lockedFlake,
++    uint32_t set,
++    nix_get_string_callback callback,
++    void * user_data);
++
+ /**
+  * @brief Whether everything an earlier result was computed from (as
+  * described by nix_locked_flake_pnix_deps) is the same in this locked flake.

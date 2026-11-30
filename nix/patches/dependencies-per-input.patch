@@ -192,7 +192,7 @@ index f625cbb..c2fc99b 100644
              if (sameAttrs && o.at("locked").get<bool>())
                  continue;
 diff --git a/src/libflake/call-flake.nix b/src/libflake/call-flake.nix
-index a1c483f..6b98c1d 100644
+index a1c483f..0e3361e 100644
 --- a/src/libflake/call-flake.nix
 +++ b/src/libflake/call-flake.nix
 @@ -10,6 +10,12 @@ lockFileStr:
@@ -254,7 +254,7 @@ index a1c483f..6b98c1d 100644
 +        let
 +          shared = if shareKeys.${key} == null then unshared else share "flake-input:${shareKeys.${key}}" unshared;
 +        in
-+        if pnix.events ? ${key} then builtins.__pnixInputUse pnix.events.${key} shared else shared;
++        if pnix.events ? ${key} then builtins.pnixInputUse pnix.events.${key} shared else shared;
  
        inherit outPath sourceInfo;
      }

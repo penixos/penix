@@ -5,9 +5,31 @@ distribution built on pnix, lives in the same repository under `pnixos/`.
 
 ## Goals and non-goals
 
-Goals: much faster evaluation, rebuilds, substitution and store operations,
-while keeping cache.nixos.org usable and existing flakes and tooling working
-unchanged.
+The goal is speed: pnix should be absurdly fast. The way there is sanity and
+correctness, not tricks. A design that is correct does only the work a result
+needs, and its parts agree with each other. A shortcut that has to be kept in
+step with another part, a limit that fights a feature, or a second code path
+that must give the same answer as the first creates work and conflict inside
+pnix, and is a design flaw even when it is fast today.
+
+Goals:
+
+- **Fast.** Absurdly fast evaluation, rebuilds, substitution and store
+  operations.
+- **Correct.** The same results as Nix (below), while keeping cache.nixos.org
+  usable and existing flakes and tooling working unchanged.
+- **Resourceful.** Memory and disk are used for what is needed, not kept
+  because nothing removes them. Disk bloat is one of the things that makes
+  Nix and NixOS hard to live with:
+  - every revision of a flake's source is copied whole into the store;
+  - every evaluation writes all of its `.drv` files;
+  - old generations, and the build-time dependencies they keep, stay until
+    someone collects garbage;
+  - flake inputs that do not follow each other each bring their own nixpkgs;
+  - identical files are stored twice unless `auto-optimise-store` is on.
+
+  On a server after a few weeks, the store held 419 copied source trees, 4.9
+  GiB in all. pnix treats this as a defect, as it treats slowness.
 
 Non-goals for now: changing the Nix language, changing nixpkgs package
 recipes, forking nixpkgs.

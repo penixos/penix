@@ -18,6 +18,7 @@ cd "$work/flake"
 # Two inputs that are not local, as tarballs: a pin bump moves one of them.
 release() {
   mkdir -p "$work/releases/$1-$2"
+  # shellcheck disable=SC2016
   printf '{ outputs = _: { value = "%s"; file = derivation { name = "%s"; system = "x86_64-linux"; builder = "/bin/sh"; args = [ "-c" "echo > $out" ]; }; }; }\n' "$1-$2" "$1-$2" > "$work/releases/$1-$2/flake.nix"
   tar -C "$work/releases" -czf "$work/releases/$1-$2.tar.gz" "$1-$2"
 }

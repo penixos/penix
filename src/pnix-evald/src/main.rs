@@ -53,7 +53,6 @@ unsafe fn read_string(ctx: *mut nix_c_context, value: *const nix_value) -> Optio
 }
 
 struct Evaluator {
-    ctx: *mut nix_c_context,
     store: *mut Store,
     state: *mut EvalState,
     fetch_settings: *mut nix_fetchers_settings,
@@ -63,22 +62,43 @@ struct Evaluator {
     kept: store::Store,
 }
 
+// The evaluator's pointers are to Nix objects built for concurrent use:
+// the store, the evaluation state (which evaluates in parallel itself) and
+// settings that are only read once built. Errors go to a context per
+// thread, so concurrent requests do not overwrite each other's.
+unsafe impl Send for Evaluator {}
+unsafe impl Sync for Evaluator {}
+
+thread_local! {
+    static CONTEXT: std::cell::Cell<*mut nix_c_context> = const { std::cell::Cell::new(ptr::null_mut()) };
+}
+
 fn cstring(s: &str) -> Result<CString, String> {
     CString::new(s).map_err(|_| format!("'{s}' contains a NUL byte"))
 }
 
 impl Evaluator {
+    /// This thread's error context.
+    fn ctx(&self) -> *mut nix_c_context {
+        CONTEXT.with(|c| {
+            if c.get().is_null() {
+                c.set(unsafe { nix_c_context_create() });
+            }
+            c.get()
+        })
+    }
+
     fn error(&self) -> String {
         unsafe {
             let scratch = nix_c_context_create();
-            let msg = nix_err_msg(scratch, self.ctx, ptr::null_mut());
+            let msg = nix_err_msg(scratch, self.ctx(), ptr::null_mut());
             let text = if msg.is_null() {
                 "unknown Nix error".to_owned()
             } else {
                 CStr::from_ptr(msg).to_string_lossy().into_owned()
             };
             nix_c_context_free(scratch);
-            nix_clear_err(self.ctx);
+            nix_clear_err(self.ctx());
             text
         }
     }
@@ -101,9 +121,13 @@ impl Evaluator {
 
     fn new() -> Result<Self, String> {
         unsafe {
-            let ctx = nix_c_context_create();
+            let ctx = CONTEXT.with(|c| {
+                if c.get().is_null() {
+                    c.set(nix_c_context_create());
+                }
+                c.get()
+            });
             let mut ev = Evaluator {
-                ctx,
                 store: ptr::null_mut(),
                 state: ptr::null_mut(),
                 fetch_settings: ptr::null_mut(),
@@ -139,7 +163,7 @@ impl Evaluator {
         }
     }
 
-    fn eval(&mut self, cwd: &str, installable: &str) -> Result<String, String> {
+    fn eval(&self, cwd: &str, installable: &str) -> Result<String, String> {
         self.with_flake(
             cwd,
             installable,
@@ -149,8 +173,8 @@ impl Evaluator {
                 let mut names = attr_path(fragment)?;
                 names.push("drvPath".to_owned());
                 let value = ev.select(outputs, &names)?;
-                let drv = read_string(ev.ctx, value).ok_or_else(|| ev.error());
-                nix_value_decref(ev.ctx, value);
+                let drv = read_string(ev.ctx(), value).ok_or_else(|| ev.error());
+                nix_value_decref(ev.ctx(), value);
                 drv
             },
         )
@@ -162,7 +186,7 @@ impl Evaluator {
         let mut out = String::new();
         self.check(unsafe {
             nix_locked_flake_pnix_deps_of(
-                self.ctx,
+                self.ctx(),
                 self.fetch_settings,
                 self.state,
                 locked,
@@ -181,7 +205,7 @@ impl Evaluator {
         let mut holds = false;
         let rc = unsafe {
             nix_locked_flake_pnix_deps_hold(
-                self.ctx,
+                self.ctx(),
                 self.fetch_settings,
                 self.state,
                 locked,
@@ -190,7 +214,7 @@ impl Evaluator {
             )
         };
         if rc != NIX_OK {
-            unsafe { nix_clear_err(self.ctx) };
+            unsafe { nix_clear_err(self.ctx()) };
             return false;
         }
         holds
@@ -201,7 +225,7 @@ impl Evaluator {
     /// for every other request: per locked flake, and across revisions
     /// while what the answer used still holds.
     fn serve(
-        &mut self,
+        &self,
         cwd: &str,
         installable: &str,
         overrides: &[(String, String)],
@@ -235,7 +259,7 @@ impl Evaluator {
                 nix_pnix_deps_take();
                 let mut answer = String::new();
                 let served = ev.check(nix_pnix_serve(
-                    ev.ctx,
+                    ev.ctx(),
                     ev.state,
                     c_request.as_ptr(),
                     collect_string,
@@ -279,29 +303,29 @@ impl Evaluator {
             return false;
         };
         unsafe {
-            let path = nix_store_parse_path(self.ctx, self.store, drv.as_ptr());
+            let path = nix_store_parse_path(self.ctx(), self.store, drv.as_ptr());
             if path.is_null() {
-                nix_clear_err(self.ctx);
+                nix_clear_err(self.ctx());
                 return false;
             }
-            let valid = nix_store_is_valid_path(self.ctx, self.store, path);
+            let valid = nix_store_is_valid_path(self.ctx(), self.store, path);
             nix_store_path_free(path);
-            nix_clear_err(self.ctx);
+            nix_clear_err(self.ctx());
             valid
         }
     }
 
     fn with_flake<T>(
-        &mut self,
+        &self,
         cwd: &str,
         installable: &str,
         lock: Lock,
         overrides: &[(String, String)],
-        f: impl FnOnce(&mut Self, *mut nix_value, &str, FlakeInfo) -> Result<T, String>,
+        f: impl FnOnce(&Self, *mut nix_value, &str, FlakeInfo) -> Result<T, String>,
     ) -> Result<T, String> {
         unsafe {
             let flags = self.nonnull(nix_flake_reference_parse_flags_new(
-                self.ctx,
+                self.ctx(),
                 self.flake_settings,
             ))?;
             let result = self.with_flake_flags(flags, cwd, installable, lock, overrides, f);
@@ -311,17 +335,17 @@ impl Evaluator {
     }
 
     unsafe fn with_flake_flags<T>(
-        &mut self,
+        &self,
         flags: *mut nix_flake_reference_parse_flags,
         cwd: &str,
         installable: &str,
         lock: Lock,
         overrides: &[(String, String)],
-        f: impl FnOnce(&mut Self, *mut nix_value, &str, FlakeInfo) -> Result<T, String>,
+        f: impl FnOnce(&Self, *mut nix_value, &str, FlakeInfo) -> Result<T, String>,
     ) -> Result<T, String> {
         unsafe {
             self.check(nix_flake_reference_parse_flags_set_base_directory(
-                self.ctx,
+                self.ctx(),
                 flags,
                 cwd.as_ptr().cast(),
                 cwd.len(),
@@ -329,7 +353,7 @@ impl Evaluator {
             let mut reference: *mut nix_flake_reference = ptr::null_mut();
             let mut fragment = String::new();
             self.check(nix_flake_reference_and_fragment_from_string(
-                self.ctx,
+                self.ctx(),
                 self.fetch_settings,
                 self.flake_settings,
                 flags,
@@ -339,17 +363,17 @@ impl Evaluator {
                 collect_string,
                 (&mut fragment as *mut String).cast(),
             ))?;
-            let lock_flags = nix_flake_lock_flags_new(self.ctx, self.flake_settings);
+            let lock_flags = nix_flake_lock_flags_new(self.ctx(), self.flake_settings);
             let result = self.nonnull(lock_flags).and_then(|lock_flags| {
                 self.check(match lock {
-                    Lock::Virtual => nix_flake_lock_flags_set_mode_virtual(self.ctx, lock_flags),
-                    Lock::Check => nix_flake_lock_flags_set_mode_check(self.ctx, lock_flags),
+                    Lock::Virtual => nix_flake_lock_flags_set_mode_virtual(self.ctx(), lock_flags),
+                    Lock::Check => nix_flake_lock_flags_set_mode_check(self.ctx(), lock_flags),
                 })?;
                 for (input, flake) in overrides {
                     let mut reference: *mut nix_flake_reference = ptr::null_mut();
                     let mut fragment = String::new();
                     self.check(nix_flake_reference_and_fragment_from_string(
-                        self.ctx,
+                        self.ctx(),
                         self.fetch_settings,
                         self.flake_settings,
                         flags,
@@ -361,7 +385,7 @@ impl Evaluator {
                     ))?;
                     let input = cstring(input)?;
                     let added = self.check(nix_flake_lock_flags_add_input_override(
-                        self.ctx,
+                        self.ctx(),
                         lock_flags,
                         input.as_ptr(),
                         reference,
@@ -370,7 +394,7 @@ impl Evaluator {
                     added?;
                 }
                 let locked = self.nonnull(nix_flake_lock(
-                    self.ctx,
+                    self.ctx(),
                     self.fetch_settings,
                     self.flake_settings,
                     self.state,
@@ -378,7 +402,7 @@ impl Evaluator {
                     reference,
                 ))?;
                 let outputs = self.nonnull(nix_locked_flake_get_output_attrs(
-                    self.ctx,
+                    self.ctx(),
                     self.flake_settings,
                     self.state,
                     locked,
@@ -386,7 +410,7 @@ impl Evaluator {
                 let result = outputs.and_then(|outputs| {
                     let mut fingerprint = String::new();
                     let known = nix_locked_flake_get_fingerprint(
-                        self.ctx,
+                        self.ctx(),
                         self.fetch_settings,
                         self.state,
                         locked,
@@ -394,11 +418,11 @@ impl Evaluator {
                         (&mut fingerprint as *mut String).cast(),
                     ) == NIX_OK;
                     if !known {
-                        nix_clear_err(self.ctx);
+                        nix_clear_err(self.ctx());
                     }
                     let mut flake_nix = String::new();
                     let nix_config = if nix_locked_flake_read_path(
-                        self.ctx,
+                        self.ctx(),
                         locked,
                         c"flake.nix".as_ptr(),
                         collect_string,
@@ -407,7 +431,7 @@ impl Evaluator {
                     {
                         flake_nix.contains("nixConfig")
                     } else {
-                        nix_clear_err(self.ctx);
+                        nix_clear_err(self.ctx());
                         true
                     };
                     let info = FlakeInfo {
@@ -416,7 +440,7 @@ impl Evaluator {
                         locked,
                     };
                     let result = f(self, outputs, &fragment, info);
-                    nix_value_decref(self.ctx, outputs);
+                    nix_value_decref(self.ctx(), outputs);
                     result
                 });
                 nix_locked_flake_free(locked);
@@ -430,9 +454,9 @@ impl Evaluator {
         }
     }
 
-    unsafe fn attr(&mut self, value: *mut nix_value, name: &str) -> Result<*mut nix_value, String> {
+    unsafe fn attr(&self, value: *mut nix_value, name: &str) -> Result<*mut nix_value, String> {
         let c = cstring(name)?;
-        let next = unsafe { nix_get_attr_byname(self.ctx, value, self.state, c.as_ptr()) };
+        let next = unsafe { nix_get_attr_byname(self.ctx(), value, self.state, c.as_ptr()) };
         if next.is_null() {
             Err(format!("while selecting '{name}': {}", self.error()))
         } else {
@@ -441,7 +465,7 @@ impl Evaluator {
     }
 
     unsafe fn select(
-        &mut self,
+        &self,
         root: *mut nix_value,
         path: &[String],
     ) -> Result<*mut nix_value, String> {
@@ -450,7 +474,7 @@ impl Evaluator {
             for name in path {
                 let next = self.attr(value, name);
                 if value != root {
-                    nix_value_decref(self.ctx, value);
+                    nix_value_decref(self.ctx(), value);
                 }
                 value = next?;
             }
@@ -522,7 +546,7 @@ fn config_stamp() -> Vec<Option<SystemTime>> {
 }
 
 fn handle(
-    ev: &mut Evaluator,
+    ev: &Evaluator,
     stamp: &[Option<SystemTime>],
     stream: UnixStream,
 ) -> Result<bool, String> {
@@ -688,7 +712,7 @@ fn serve(socket: &Path) -> Result<(), String> {
     config.push_str(&format!("\npure-eval = true\neval-cores = {cores}\n"));
     unsafe { std::env::set_var("NIX_CONFIG", config) };
     let stamp = config_stamp();
-    let mut ev = Evaluator::new()?;
+    let ev = Evaluator::new()?;
     let owns_socket = activated.is_none();
     let listener = match activated {
         Some(listener) => listener,
@@ -720,37 +744,72 @@ fn serve(socket: &Path) -> Result<(), String> {
         }
     });
     eprintln!("pnix-evald: listening on {}", socket.display());
+    // Each connection is answered on a thread of its own, so that requests
+    // made together (the outputs `nix flake check` checks, builds started at
+    // once) are evaluated together, as one command evaluates in parallel.
+    // Collecting garbage, and exiting when the evaluator stays too large or
+    // is told to, waits until no request is in flight.
+    let ev = std::sync::Arc::new(ev);
+    let stamp = std::sync::Arc::new(stamp);
+    let in_flight = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let settle = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let socket_path = socket.to_owned();
     for stream in listener.incoming() {
         LAST_ACTIVITY.store(now_secs(), Ordering::SeqCst);
-        let keep_going = match stream {
-            Ok(stream) => handle(&mut ev, &stamp, stream).unwrap_or_else(|e| {
-                eprintln!("pnix-evald: {e}");
-                true
-            }),
+        let stream = match stream {
+            Ok(stream) => stream,
             Err(e) => {
                 eprintln!("pnix-evald: accept: {e}");
-                true
+                continue;
             }
         };
-        LAST_ACTIVITY.store(now_secs(), Ordering::SeqCst);
-        if !keep_going {
-            break;
-        }
-        if resident_bytes().is_some_and(|bytes| bytes > limit) {
-            let live = collect_garbage();
-            if live.is_none_or(|bytes| bytes > limit) {
-                eprintln!(
-                    "pnix-evald: above {} MiB after collecting garbage, exiting",
-                    limit >> 20
-                );
-                break;
+        in_flight.fetch_add(1, Ordering::SeqCst);
+        let (ev, stamp, in_flight, stop, settle, socket_path) = (
+            ev.clone(),
+            stamp.clone(),
+            in_flight.clone(),
+            stop.clone(),
+            settle.clone(),
+            socket_path.clone(),
+        );
+        std::thread::spawn(move || {
+            let keep_going = handle(&ev, &stamp, stream).unwrap_or_else(|e| {
+                eprintln!("pnix-evald: {e}");
+                true
+            });
+            LAST_ACTIVITY.store(now_secs(), Ordering::SeqCst);
+            if !keep_going {
+                stop.store(true, Ordering::SeqCst);
             }
-            eprintln!(
-                "pnix-evald: collected garbage; {} MiB in use, {} MiB resident",
-                live.unwrap_or(0) >> 20,
-                resident_bytes().unwrap_or(0) >> 20
-            );
-        }
+            let _guard = settle.lock().unwrap_or_else(|e| e.into_inner());
+            if in_flight.fetch_sub(1, Ordering::SeqCst) != 1 {
+                return;
+            }
+            let mut exit = stop.load(Ordering::SeqCst);
+            if !exit && resident_bytes().is_some_and(|bytes| bytes > limit) {
+                let live = collect_garbage();
+                if live.is_none_or(|bytes| bytes > limit) {
+                    eprintln!(
+                        "pnix-evald: above {} MiB after collecting garbage, exiting",
+                        limit >> 20
+                    );
+                    exit = true;
+                } else {
+                    eprintln!(
+                        "pnix-evald: collected garbage; {} MiB in use, {} MiB resident",
+                        live.unwrap_or(0) >> 20,
+                        resident_bytes().unwrap_or(0) >> 20
+                    );
+                }
+            }
+            if exit && in_flight.load(Ordering::SeqCst) == 0 {
+                if owns_socket {
+                    let _ = std::fs::remove_file(&socket_path);
+                }
+                unsafe { libc::_exit(0) };
+            }
+        });
     }
     if owns_socket {
         let _ = std::fs::remove_file(socket);

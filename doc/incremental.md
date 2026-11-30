@@ -1,108 +1,155 @@
-# Next: dependencies per value, then incremental evaluation
+# Incremental evaluation: values on disk, dependencies per value
 
-## Where answer reuse stands
+## Where it stands
 
-The resident evaluator reuses an answer for a later revision of a flake when
-nothing the answer was computed from changed (`doc/phase3.md`, "Answers that
-carry over to the next revision"). What an answer was computed from is
-recorded **per source**: every local source (a `git+file:` or `path:` flake,
-or such an input) is mounted through an accessor that notes each read, and an
-answer's dependencies are everything read from that source by anything this
-evaluator evaluated, up to the moment the answer was done.
+The resident evaluator keeps finished answers (a `drvPath`, a store path) on
+disk with what they read (`doc/phase3.md`, "Answers that carry over to the
+next revision"). Two things in that design conflict with going further:
 
-That is sound because values are shared. Two installables of one flake share
-thunks: a `let` in `flake.nix`, the module system's `lib`, an attribute set
-both import. An answer may use a thunk another answer forced earlier, and the
-reads that thunk made happened then, not while this answer was evaluated. The
-per-source log contains them anyway.
+- **Reuse is per source, not per value.** An answer depends on everything
+  anything read from the same local source, because values are shared between
+  answers and the reads a shared value made are not attributed to it. A check
+  that copies the whole repository makes every host depend on every file.
+- **Everything below the answer lives in the process.** Package sets shared
+  with `builtins.pnixShare` are kept in memory and never freed, so the
+  evaluator has a memory cap, and reaching the cap means exiting and starting
+  cold. A plan that keeps more values in memory to evaluate incrementally
+  makes that worse.
 
-It is also coarse. One evaluation that reads everything taints every answer
-from the same source. A flake whose checks format and lint the whole
-repository (`./.` copied into a derivation) records "whole tree used" on its
-root, so in a build of the checks and several NixOS systems together, every
-system's answer depends on every file, and a commit that touches one host
-re-evaluates all of them.
+What one evaluation costs, a small NixOS system (OpenSSH, documentation on),
+`toplevel.drvPath`, one core:
 
-## Dependencies per value
+| | |
+|---|---|
+| CPU | 1.9 s |
+| thunks created | 5.7 million |
+| environments | 3.9 million |
+| attribute sets | 1.6 million |
+| bytes allocated | 522 MB |
+| peak resident memory | 600 MB (780 MB on all cores) |
 
-The fix is to know, for each value, which reads it depends on:
+Peak memory is about what was allocated: Nix sizes its heap up front and
+hardly collects during an evaluation. Memory therefore follows work, and
+evaluating less is the way to use less.
 
-- While the evaluator forces a thunk, a **collector** is active (a stack, one
-  per evaluation fiber, since evaluation is parallel). Each recorded event
-  (file read, `lstat`, directory listing, symlink, metadata use, whole-tree
-  use) goes into the innermost collector.
-- When the thunk finishes, its collected set is stored for the value it
-  became and merged into the enclosing collector.
-- When evaluation **uses** a value that was already forced, by looking up a
-  variable or selecting an attribute, the value's stored set is merged into
-  the current collector. This is what makes sharing safe: an answer inherits
-  the dependencies of every shared value it touched, wherever they were first
-  computed.
-- A value produced inside a collector inherits that collector's set at the
-  time: an attribute set created by `import ./x.nix` depends on reading
-  `x.nix` even though the set itself is not a thunk.
-- An answer's dependencies are the set collected while forcing its value.
+## The design
 
-Sets are file-level, not expression-level: identifiers of recorded events,
-interned, kept as hash-consed sorted sets, so a union is usually a pointer
-comparison and sets are shared between the many values that have the same
-one.
+### Named values and records
 
-### The hard parts
+A **named value** is an attribute reached from a flake's outputs by
+selection: `nixosConfigurations.a.config.systemd.units."sshd.service"`. Its
+name is that path, under a **root key**: the locked inputs that are not local
+sources (nixpkgs at a revision, ...), the system and the evaluation settings.
 
-- **Where the set lives.** A `Value` is 16 bytes with no spare room, and
-  forcing a thunk overwrites it in place. A side table keyed by `Value *`
-  costs a hash lookup on every variable access, far too slow on the hot path.
-  Candidates: record sets only on thunks created while a recording collector
-  is active (values from shared remote inputs never need one); keep the table
-  per allocation region; or let environments carry one set for all their
-  slots, coarser but cheap. The prototype measures which keeps evaluation
-  within a few percent of today.
-- **Every way a value is used.** Variable lookup, attribute selection, `with`,
-  `inherit`, builtins that look inside values (`attrNames`, `toJSON`,
-  `deepSeq`, string coercion) all have to merge the sets of what they touch.
-  Missing one is unsound, not slow, so the test is an oracle: for many
-  revisions of real flakes, a reused answer must equal a fresh evaluation.
-- **Parallel evaluation.** Workers force shared thunks for each other; a
-  collector belongs to a fiber, and a thunk a worker finishes carries its set
-  to whoever waits on it.
-- **Memory.** Evaluators now exit after each large request; sets must not make
-  a cold evaluation noticeably bigger.
+When a named value is forced while recording, the evaluator writes a
+**record** for it to disk:
 
-### What it gives
+- what it depended on: files (by what was made of them, below), and other
+  named values (by name and the fingerprint of their result);
+- its result, when the result is data that can be stored: strings with their
+  context, numbers, booleans, null, paths, and attribute sets and lists of
+  those. An attribute set is stored shallowly: its names, with each attribute
+  a named value of its own. A result that is a function, or a list holding
+  values that were never forced, is not stored; the record still holds its
+  dependencies.
 
-- **Precise answer reuse.** In the build above, a commit that touches one
-  host's files re-evaluates that host and the checks, and reuses the other
-  hosts' answers. No change to how flakes are written.
-- **The base for incremental evaluation.** With a set on every value, a value
-  whose dependencies are unchanged in the next revision is the same value. If
-  the evaluator keeps values of a revision, the next revision can take them
-  instead of evaluating again: the module system's merged option values,
-  `config.systemd.units`, a package set built with a local overlay. A NixOS
-  rebuild after an edit would then re-evaluate only what the edited file
-  feeds into. That is the step that brings the remaining ~1.6 s of module
-  evaluation per system towards zero, and the one deferred until now. It
-  needs values to survive across revisions, which conflicts with evaluators
-  that exit to save memory: it will keep only what is cheap to keep and
-  likely to be reused.
+Records live under the evaluator's cache directory, keyed by root key and
+name, a bounded number per name, oldest removed first.
 
-## A cheaper step that may come first
+### Checking a record: early cutoff
 
-Separate **instances of the root flake per installable**, each mounted at its
-own path (lazy-trees-style virtual store paths, or a distinct accessor per
-instance), give each answer only the reads of its own instance. Shared remote
-inputs stay shared. It costs evaluating the root's own top level once per
-installable, and it is exact only where installables share nothing local,
-which is the common case for a CI build of checks and hosts. It needs lazy
-trees or an equivalent to be proven `.drv`-identical first.
+A record is valid when every dependency is unchanged: each file the same, and
+each named dependency itself valid or, re-evaluated, producing a result with
+the same fingerprint. This is early cutoff: an edit re-evaluates what read
+the edited file, and stops wherever a result comes out the same. Remote
+inputs are part of the root key and need no checking.
+
+Files are depended on through what was made of them, not their bytes:
+`import` depends on the parsed expression, so an edit to a comment, which
+parses to the same expression, invalidates nothing. Positions are part of the
+parsed expression only where evaluation can see them (`unsafeGetAttrPos`,
+`__curPos`); error messages may change, as the compatibility contract allows.
+
+### Using a record
+
+When evaluation is about to force a named value with a valid record that
+holds a result, it takes the result from disk. A stored attribute set becomes
+an attribute set whose attributes are named values in turn, each taken from
+its own record when that is valid. When one is not, the evaluator evaluates
+the real parent, lazily and once, and selects the attribute from it. A stored
+derivation is used only while its `.drv` is still in the store.
+
+### Dependencies of shared values
+
+Values are shared: a `let` in `flake.nix`, the module system's `config`, an
+attribute set two hosts import. A value can be forced while evaluating one
+named value and used, already forced, by another; the reads happened in the
+first. If the second does not inherit them, a later edit to what those reads
+saw would reuse a stale result. This is the soundness problem the design has
+to solve, and the cost of solving it decides what the design is worth:
+
+- While a thunk is forced, a **collector** is active, one per evaluation
+  fiber. File reads and uses of named values go into the innermost collector.
+- When a thunk finishes and its collector is not empty, the result keeps the
+  collected **dependency set**, and the set is merged into the enclosing
+  collector.
+- When evaluation uses a value that carries a set (looking up a variable,
+  selecting an attribute, an argument a builtin looks inside), the set is
+  merged into the current collector.
+- Sets are interned and hash-consed: a set is a 32-bit id, unions are
+  memoized, and most unions are of a set with itself.
+- A `Value` is 16 bytes with no spare room, so a forced thunk with a
+  non-empty set becomes an indirection to a small heap cell holding the
+  result and the set id. Values computed only from remote inputs, which is
+  most of nixpkgs, have empty sets and stay as they are.
+
+With per-value sets, what a named value depends on is exact, and the
+per-source union goes away: answer reuse becomes the same mechanism, applied
+to the outermost named values.
+
+### Memory, and the end of the cap
+
+Package sets and other shared values can always be rebuilt: from disk where
+their records hold results, otherwise by evaluating. Keeping them in memory
+is then a cache that nothing depends on for correctness, so the evaluator
+drops its in-memory values when it grows past its limit instead of exiting.
+
+## What can make it fail
+
+- **Overhead.** 5.7 million thunks and 2.2 million variable lookups in a
+  small system: if the indirections and unions cost more than about 10% of a
+  cold evaluation, the design needs coarser sets (per environment rather than
+  per value) before it pays.
+- **Missing a use.** Every way a value's contents reach another (variable
+  lookup, selection, `with`, `inherit`, builtins that look inside values:
+  `attrNames`, `toJSON`, `deepSeq`, string coercion, `seq`, comparisons)
+  must merge the set. A missed one is a wrong `.drv`, not a slow one.
+- **Parallel evaluation.** Workers force thunks for each other; the set of a
+  thunk a worker finishes reaches whoever waits on it through the result.
+- **Granularity in the module system.** Every option's merged value looks at
+  every module's definitions to find the ones for it. Early cutoff on named
+  values is what keeps an edit to one module from invalidating every option:
+  the module's attribute names and the definitions of untouched options come
+  out the same.
+
+## The test: an oracle over history
+
+For many revisions of real flakes (this repository, public multi-host NixOS
+flakes) and generated edits to their modules (change a value, add an option
+definition, edit a comment, rename a file), an incremental evaluation must
+produce the same `drvPath`s as a fresh one, for every NixOS system and
+package. It runs before any of this is turned on by default.
 
 ## Order
 
-1. Prototype collectors and per-value sets in the evaluator, behind a setting,
-   recording only; measure the overhead on nixpkgs and a large NixOS system.
-2. An oracle for reuse: replay a flake's history, compare every reused answer
-   with a fresh evaluation.
-3. Use the sets for answer reuse; drop the per-source union.
-4. Keep values across revisions for the parts that are expensive and stable
-   (module system merges, package sets with local overlays), and measure a
-   NixOS rebuild after an edit.
+1. Collectors, dependency sets and indirections in the evaluator, behind a
+   setting, recording only. Measure the overhead on nixpkgs and a NixOS
+   system, on one core and all.
+2. Records on disk for named values, without using them; the oracle checks
+   that every record that claims to be valid matches a fresh evaluation.
+3. Use the records: answer reuse moves onto them, and the per-source union is
+   removed.
+4. Use stored results inside evaluation (incremental evaluation), with early
+   cutoff; measure a NixOS rebuild after an edit.
+5. In-memory values become a bounded cache, and the evaluator stops exiting
+   at its memory limit.

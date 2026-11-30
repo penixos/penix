@@ -23,6 +23,7 @@ in
 {
   imports = [
     ./share-pkgs.nix
+    ./local-build.nix
     ./shellcheck.nix
   ];
 

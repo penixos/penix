@@ -49,6 +49,14 @@ let
     }).config.system.build.etc;
 in
 {
+  switch-patch-applies = pkgs.runCommand "switch-patch-applies" { } ''
+    cp -r ${pkgs.switch-to-configuration-ng.src} source
+    chmod -R u+w source
+    cd source
+    patch -p1 --dry-run < ${../pnixos/patches/switch-skip-unchanged-user-units.patch}
+    touch $out
+  '';
+
   nixos-etc-equivalence = pkgs.runCommand "nixos-etc-equivalence" { } ''
     diff -r --no-dereference ${etcTree false} ${etcTree true}
     touch $out

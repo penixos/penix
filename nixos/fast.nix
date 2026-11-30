@@ -5,8 +5,16 @@
   ...
 }:
 let
+  switchPatch = ../pnixos/patches/switch-skip-unchanged-user-units.patch;
+
   switchToConfiguration = pkgs.switch-to-configuration-ng.overrideAttrs (old: {
-    patches = (old.patches or [ ]) ++ [ ../pnixos/patches/switch-skip-unchanged-user-units.patch ];
+    postPatch = (old.postPatch or "") + ''
+      if patch -p1 --dry-run --silent < ${switchPatch} > /dev/null; then
+        patch -p1 < ${switchPatch}
+      else
+        echo "pnix: switch-skip-unchanged-user-units.patch does not apply to this switch-to-configuration-ng; building it unchanged, so user managers switch on every switch" >&2
+      fi
+    '';
   });
 in
 {

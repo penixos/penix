@@ -1,10 +1,39 @@
 { pnixPackages }:
-{ lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   plistEqual = lib.getExe pnixPackages.${pkgs.stdenv.hostPlatform.system}.pnix-darwin;
+
+  scripts = config.system.activationScripts;
+  linesOf = name: lib.splitString "\n" (scripts.${name}.text or "");
+  matching = pattern: lines: lib.filter (line: builtins.match pattern line != null) lines;
+
+  userDefaults = matching ".*defaults write .*" (linesOf "userDefaults");
+  recognizedDefaults = matching "launchctl asuser \"\\$\\(id -u -- [^)]+\\)\" sudo --user=[^ ]+ -- defaults write .*" userDefaults;
+
+  userAttributes = matching " *dscl \\. -create [^ ]*/Users/.* (UniqueID|PrimaryGroupID|RealName) .*" (
+    linesOf "users"
+  );
+  userLookups = matching ".*\\$\\(id -u [^ ]+ 2> /dev/null\\).*" (linesOf "users");
 in
 {
   imports = [ ./share-pkgs.nix ];
+
+  warnings =
+    lib.optional (userDefaults != [ ] && recognizedDefaults == [ ])
+      "pnix: darwinModules.fast no longer recognizes nix-darwin's user defaults commands; they run as usual, without the shortcut."
+    ++
+      lib.optional
+        (
+          lib.hasInfix "dscl . -create" (scripts.users.text or "")
+          && userAttributes == [ ]
+          && userLookups == [ ]
+        )
+        "pnix: darwinModules.fast no longer recognizes nix-darwin's user account commands; they run as usual, without the shortcut.";
 
   system.activationScripts.preActivation.text = lib.mkBefore ''
     declare -A __pnix_user_attr=()

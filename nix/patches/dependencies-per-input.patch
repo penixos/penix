@@ -86,6 +86,50 @@ index f1f6992..bd99d92 100644
      };
  
      const ref<PnixReads> pnixReads;
+diff --git a/src/libexpr/pnix-records.cc b/src/libexpr/pnix-records.cc
+index ccb37a0..06264d4 100644
+--- a/src/libexpr/pnix-records.cc
++++ b/src/libexpr/pnix-records.cc
+@@ -165,6 +165,7 @@ void primChild(EvalState & state, const PosIdx pos, Value ** args, Value & v)
+         std::optional<Record> record;
+         records.cvisit(id, [&](auto & kv) { record = kv.second; });
+         if (record && holds(state, record->deps)) {
++            noteTaken(state, id, ***record->value);
+             takeInto(state, id, *record, childThunk(state, args[0], id, false), v);
+             return;
+         }
+@@ -399,6 +400,23 @@ bool holds(EvalState & state, Set s)
+     });
+ }
+ 
++static std::string pathOf(EvalState & state, uint32_t id)
++{
++    std::string out;
++    for (int depth = 0; id && depth < 64; ++depth) {
++        auto [parent, name] = parts(id);
++        out = (name ? std::string(state.symbols[name]) : std::string("<root>")) + (out.empty() ? "" : "." + out);
++        id = parent;
++    }
++    return out;
++}
++
++static void noteTaken(EvalState & state, uint32_t id, const Value & old)
++{
++    if (debug)
++        std::fprintf(stderr, "pnix-deps: took %s (%s)\n", pathOf(state, id).c_str(), std::string(showType(old.type())).c_str());
++}
++
+ bool tryTake(EvalState & state, uint32_t id, Value & v, Value * real)
+ {
+     std::optional<Record> record;
+@@ -412,6 +430,7 @@ bool tryTake(EvalState & state, uint32_t id, Value & v, Value * real)
+         return false;
+     }
+     nrTaken++;
++    noteTaken(state, id, ***record->value);
+     takeInto(state, id, *record, real, v);
+     return true;
+ }
 diff --git a/src/libexpr/primops.cc b/src/libexpr/primops.cc
 index b4024c4..59d06b1 100644
 --- a/src/libexpr/primops.cc

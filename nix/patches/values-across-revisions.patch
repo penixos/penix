@@ -1,4 +1,4 @@
-Values across revisions (opt-in: PNIX_KEEP_VALUES=1, while a stale-value bug is fixed).
+Values across revisions (opt-in: PNIX_KEEP_VALUES=1).
 
 A resident evaluator keeps the values of named attributes (paths from a
 flake's outputs) with their dependency sets. Forcing a named attribute

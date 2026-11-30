@@ -501,10 +501,10 @@ index 0000000..d8ab5b9
 +} // namespace nix::pnix
 diff --git a/src/libcmd/pnix-serve.cc b/src/libcmd/pnix-serve.cc
 new file mode 100644
-index 0000000..b56220a
+index 0000000..0fc59bc
 --- /dev/null
 +++ b/src/libcmd/pnix-serve.cc
-@@ -0,0 +1,189 @@
+@@ -0,0 +1,190 @@
 +#include "nix/cmd/pnix.hh"
 +#include "nix/cmd/installable-flake.hh"
 +#include "nix/cmd/installable-value.hh"
@@ -540,6 +540,7 @@ index 0000000..b56220a
 +        "builders",
 +        "builders-use-substitutes",
 +        "build-hook",
++        "require-drop-supplementary-groups",
 +        "log-lines",
 +        "eval-cores",
 +        "pure-eval",

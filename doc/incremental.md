@@ -317,7 +317,7 @@ growth over the replay (1.7–8 s without values kept).
 
 ### Found later: values can reach data their set does not cover
 
-Taking values is off by default again (`PNIX_KEEP_VALUES=1` turns it on).
+Taking values is off by default (`PNIX_KEEP_VALUES=1` turns it on).
 After an edit to the value of an option in a module file, `nix eval` of
 that option, through one resident evaluator, kept returning the value from
 before the edit, and so did the `/etc` derivation built from it; the system
@@ -344,6 +344,34 @@ application thunk made by a primop with a non-empty context becomes a
 closure over a two-value environment. Both cost memory on every
 environment, which has to be measured, and granularity has to be measured
 too: values made inside large forcings depend on more.
+
+`creation-context.patch` does this. An environment records the collector
+of the forcing that made it (8 bytes more per environment: plain evaluation
+of a nix-darwin system with Home Manager went from 2,370 to 2,530 MiB
+resident), forcing a closure starts from its environment's context and its
+region, and an application a primop makes while something has been used is
+a closure over a two-value environment. On that nix-darwin system,
+`path-info` of the system after a settings edit takes 1.32 s with values
+taken and 3.22 s without (medians of five); the 0.4–0.5 s measured before
+came partly from what the records missed.
+
+It stays off by default, because on real history it costs more than it
+saves. Replaying the 40 commits of a multi-host flake, evaluation took
+2.1–3.5 s per commit with values kept and 1.5–2.2 s without, and the
+evaluator held about 1 GiB more. In 8 commits of 10 nothing was taken: the
+commit moved the lock of a remote input, and values are named by the lock of
+every remote input, so all of them were dropped. Values pay off only when a
+remote input that a value did not use stops dropping it, which needs records
+of what each value used from remote inputs.
+
+`nix run .#edit-oracle` is now the gate: it builds a NixOS flake from
+pnix's nixpkgs, edits it in generated ways (change a value, add a
+definition, wrap it in `mkDefault`, rename the file, edit a file that is
+copied to the store), and after each edit asks the evaluator four
+questions, in a rotating order, comparing each answer with a fresh
+evaluation. Without creation contexts it finds the stale values; with them,
+48 answers of 48 are identical, as are 48 of 48 on a nix-darwin system and
+on a host of a private multi-host flake, and the 40-commit replay.
 
 What would have caught it is the test this document planned before taking
 values by default: generated edits to modules (change a value, add a

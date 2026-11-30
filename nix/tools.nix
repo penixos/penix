@@ -87,6 +87,17 @@ let
     '';
   };
 
+  editOracle = pkgs.writeShellApplication {
+    name = "pnix-edit-oracle";
+    runtimeInputs = [ pkgs.git ];
+    text = ''
+      export PNIX_EDIT_ORACLE_NIXPKGS=${nixpkgs}
+      export PNIX_EDIT_ORACLE_CANDIDATE=${lib.getExe pnix}
+      export PNIX_EDIT_ORACLE_REFERENCE=${nix.nix-cli}/bin/nix
+      ${builtins.readFile ./edit-oracle.sh}
+    '';
+  };
+
   app = command: description: {
     type = "app";
     program = "${harnessCommand command}/bin/pnix-${command}";
@@ -119,6 +130,11 @@ in
   apps = {
     oracle = app "oracle" "Check that pnix produces the same .drv files as upstream Nix across nixpkgs and NixOS";
     bench = app "bench" "Time pnix against upstream Nix on the benchmark suite";
+    edit-oracle = {
+      type = "app";
+      program = lib.getExe editOracle;
+      meta.description = "Edit a NixOS flake in generated ways and check that the resident evaluator answers as a fresh evaluation does";
+    };
     cache-push = {
       type = "app";
       program = lib.getExe cachePush;

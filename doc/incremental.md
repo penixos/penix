@@ -451,6 +451,35 @@ more than they say and are never read, and an evaluator that takes values
 keeps its answers apart (`v2-values`), so opting in cannot affect anyone
 who does not.
 
+## Step 4C: dependencies per input, and sets that scale
+
+`dependencies-per-input.patch`. An answer depended on every node of the
+lock file: a commit that moved any pin, eight in ten commits of a real
+configuration, dropped every answer. `callFlake` now computes each node's
+share key (its locked attributes and the keys of the nodes its inputs
+resolve to; `call-flake.nix` used to compute them for sharing) and gives
+each shared input's result an event naming the node and the digest of its
+key. An answer records a shared input only if its value carries that
+event, and holds while the node's key is the same.
+
+Replaying the same 40 commits of a multi-host flake with values not
+taken: 40 answers identical to a fresh evaluation, none different.
+
+Two changes came first, found by the edit oracle, which takes nixpkgs as
+a `path:` input. `large-sets-are-unions.patch`: sets were sorted lists
+copied on every union, so a value forced over a large local source left
+lists behind quadratic in its events, and the evaluator passed 8 GiB on a
+small NixOS system (0.8 GiB evaluated plainly); a union past 64 events is
+now a node naming its two parts, flattened only where read.
+`regions-for-the-locked-flake.patch`: only the flake being locked gets an
+event per expression region; any other local source, such as a nixpkgs
+checkout, is used as a whole, one event recorded by its store path.
+
+Values across revisions stay opt-in. With them on, the replay took the
+system's Nix package from before a commit that moved the pin of the input
+that provides it: some kept value that led to the package did not carry
+that input's event.
+
 ## The test: an oracle over history
 
 The last 40 commits of a private multi-host NixOS flake, replayed in order

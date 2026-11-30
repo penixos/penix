@@ -129,7 +129,7 @@ index b4024c4..59d06b1 100644
  {
      if (state.pnixReads->enabled) {
 diff --git a/src/libflake-c/nix_api_flake.cc b/src/libflake-c/nix_api_flake.cc
-index b92af3b..7bb1628 100644
+index f625cbb..c2fc99b 100644
 --- a/src/libflake-c/nix_api_flake.cc
 +++ b/src/libflake-c/nix_api_flake.cc
 @@ -20,6 +20,7 @@
@@ -179,7 +179,7 @@ index b92af3b..7bb1628 100644
              auto reads = nlohmann::json::object();
              auto regions = nlohmann::json::object();
              bool whole = false, meta = false;
-@@ -451,6 +466,11 @@ nix_err nix_locked_flake_pnix_deps_hold(
+@@ -457,6 +472,11 @@ nix_err nix_locked_flake_pnix_deps_hold(
              auto n = nodes.find(key);
              if (n == nodes.end())
                  return NIX_OK;

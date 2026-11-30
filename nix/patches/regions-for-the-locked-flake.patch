@@ -21,6 +21,13 @@ request of a small NixOS system with values kept took more than 120 s.
 A set is now checked by walking its unions, each set at most once per
 request, stopping at the first event that does not hold.
 
+A local source other than the flake being locked depends as a whole:
+each read of it adds one event for the source, and an answer records its
+store path (the digest it was mounted under) or, across revisions, the
+NAR hash in its lock. Per-file events from a nixpkgs checkout made every
+set large, and with values kept, the union nodes of a small NixOS system
+held 6 GiB. An edit to such a source invalidates what used it.
+
 diff --git a/src/libexpr/eval.cc b/src/libexpr/eval.cc
 index 52db096..0deddc6 100644
 --- a/src/libexpr/eval.cc
@@ -110,10 +117,26 @@ index e225c16..62b05d8 100644
   * Values across revisions. While set (a resident evaluator), the values of
   * named attributes (paths from a flake's outputs) are kept with their
 diff --git a/src/libexpr/paths.cc b/src/libexpr/paths.cc
-index 3dd6d13..05a3cca 100644
+index 3dd6d13..9664c8b 100644
 --- a/src/libexpr/paths.cc
 +++ b/src/libexpr/paths.cc
-@@ -298,6 +298,7 @@ StorePath EvalState::mountInput(
+@@ -57,6 +57,15 @@ struct PnixRecordingAccessor : ForwardingSourceAccessor
+ 
+     void note(std::string key, std::string digest)
+     {
++        /* A source other than the flake being locked, such as a checkout
++           of nixpkgs given as an input, is used as a whole: one event, not
++           one per file, which for a large tree would make every set large. */
++        if (!log->regions) {
++            log->noteWhole();
++            std::lock_guard lock(log->mutex);
++            log->reads.emplace(std::move(key), std::move(digest));
++            return;
++        }
+         if (pnixdeps::enabled && !pnixdeps::parsing)
+             EvalState::evalContext.pnixDeps = pnixdeps::unite(
+                 EvalState::evalContext.pnixDeps, pnixdeps::event(log->checkout + "\x1fR\x1f" + key + "\x1f" + digest));
+@@ -298,6 +307,7 @@ StorePath EvalState::mountInput(
      };
  
      std::shared_ptr<PnixReadLog> pnixLog;
@@ -121,7 +144,7 @@ index 3dd6d13..05a3cca 100644
      if (pnixReads->enabled && pnixInputKey(input)) {
          std::lock_guard lock(pnixReads->mutex);
          auto & log = pnixReads->logs[store->printStorePath(storePath)];
-@@ -308,6 +309,8 @@ StorePath EvalState::mountInput(
+@@ -308,6 +318,8 @@ StorePath EvalState::mountInput(
              log->storePath = store->printStorePath(storePath);
              log->checkout = *pnixInputKey(input);
          }
@@ -264,6 +287,58 @@ index 8eb6da5..ccb37a0 100644
  }
  
  bool tryTake(EvalState & state, uint32_t id, Value & v, Value * real)
+diff --git a/src/libflake-c/nix_api_flake.cc b/src/libflake-c/nix_api_flake.cc
+index b92af3b..f625cbb 100644
+--- a/src/libflake-c/nix_api_flake.cc
++++ b/src/libflake-c/nix_api_flake.cc
+@@ -324,7 +324,7 @@ static nix_err pnixDeps(
+             auto regions = nlohmann::json::object();
+             bool whole = false, meta = false;
+             std::shared_ptr<nix::SourceAccessor> source;
+-            std::string name;
++            std::string name, wholePath;
+             if (node.local)
+                 if (auto inputKey = nix::EvalState::pnixInputKey(*node.input)) {
+                     /* The source mounted now for this checkout; events name
+@@ -362,6 +362,7 @@ static nix_err pnixDeps(
+                     if (log && whole) {
+                         source = log->source;
+                         name = log->name;
++                        wholePath = log->storePath;
+                     }
+                 }
+             auto entry = nlohmann::json{
+@@ -374,7 +375,12 @@ static nix_err pnixDeps(
+             if (!regions.empty())
+                 entry["regions"] = std::move(regions);
+             if (whole)
+-                entry["whole"] = source ? pnixWholeDigest(state, settings, nix::ref(source), name) : "";
++                /* Mounted from the store, the source's store path is its
++                   digest; lazy trees mount at a random path. */
++                entry["whole"] = !source ? ""
++                                 : !state.settings.lazyTrees && !wholePath.empty()
++                                     ? wholePath
++                                     : pnixWholeDigest(state, settings, nix::ref(source), name);
+             out[key] = std::move(entry);
+         }
+         return call_nix_get_string_callback(
+@@ -472,7 +478,15 @@ nix_err nix_locked_flake_pnix_deps_hold(
+                                .accessor.get_ptr();
+             if (!accessor)
+                 return NIX_OK;
+-            if (o.contains("whole")) {
++            if (o.contains("whole") && key != rootKey && o.at("attrs").contains("narHash")
++                && n->second.attrs.contains("narHash")) {
++                /* The NAR hash of the locked source decides without hashing
++                   the tree again. */
++                if (o.at("attrs").at("narHash") != n->second.attrs.at("narHash"))
++                    return NIX_OK;
++                if (reads.empty() && !o.contains("regions"))
++                    continue;
++            } else if (o.contains("whole")) {
+                 auto digest = o.at("whole").get<std::string>();
+                 if (digest.empty()
+                     || pnixWholeDigest(state, settings, nix::ref(accessor), n->second.input->getName()) != digest)
 diff --git a/src/libflake/flake.cc b/src/libflake/flake.cc
 index f4953dc..3925d3a 100644
 --- a/src/libflake/flake.cc

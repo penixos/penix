@@ -25,6 +25,7 @@ let
     ./patches/creation-context.patch
     ./patches/large-sets-are-unions.patch
     ./patches/regions-for-the-locked-flake.patch
+    ./patches/dependencies-per-input.patch
   ];
 
   withoutSentry = old: {

@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 /// Answers written by an evaluator that took values across revisions
 /// (format v1), or that copied local files from a cache without recording
 /// the reads (v2), can depend on more than they say.
-const FORMAT: &str = "v3";
+const FORMAT: &str = "v4";
 const REUSABLE_PER_KEY: usize = 4;
 const EXACT_LIFETIME: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 

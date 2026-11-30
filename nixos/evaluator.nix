@@ -47,7 +47,7 @@ in
     maxResidentMiB = mkOption {
       type = types.nullOr types.ints.positive;
       default = null;
-      description = "Resident size above which an evaluator exits once it has answered, instead of holding the memory. Null: an eighth of the machine's memory, between 1 and 4 GiB.";
+      description = "Resident size above which an evaluator collects garbage once it has answered, returning freed memory to the system, and exits if what it still holds is above it too. Null: a quarter of the machine's memory, between 2 and 4 GiB.";
     };
     memoryMax = mkOption {
       type = types.str;

@@ -1423,9 +1423,32 @@ fn resident_bytes() -> Option<u64> {
     None
 }
 
+/// Collects garbage, returning freed memory to the system, and returns the
+/// bytes the evaluator's heap still holds. Nix sizes its heap up front and
+/// hardly collects during an evaluation, so most of what is resident after a
+/// request is that request's garbage.
+fn collect_garbage() -> Option<u64> {
+    let symbol = |name: &std::ffi::CStr| unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+    let force_unmap = symbol(c"GC_set_force_unmap_on_gcollect");
+    if !force_unmap.is_null() {
+        let force_unmap: extern "C" fn(libc::c_int) = unsafe { std::mem::transmute(force_unmap) };
+        force_unmap(1);
+    }
+    unsafe { ffi::nix_gc_now() };
+    let heap_size = symbol(c"GC_get_heap_size");
+    let free_bytes = symbol(c"GC_get_free_bytes");
+    if heap_size.is_null() || free_bytes.is_null() {
+        return None;
+    }
+    let heap_size: extern "C" fn() -> usize = unsafe { std::mem::transmute(heap_size) };
+    let free_bytes: extern "C" fn() -> usize = unsafe { std::mem::transmute(free_bytes) };
+    u64::try_from(heap_size().saturating_sub(free_bytes())).ok()
+}
+
 /// How large an evaluator may stay between requests: PNIX_EVALD_MAX_RESIDENT_MIB,
-/// or an eighth of the machine's memory, between 1 and 4 GiB. Above it, the
-/// evaluator exits once it has answered; answers it kept are on disk.
+/// or a quarter of the machine's memory, between 2 and 4 GiB. Above it, the
+/// evaluator collects garbage once it has answered, and exits only if what it
+/// still holds is above it too; answers it kept are on disk.
 fn resident_limit() -> u64 {
     const GIB: u64 = 1 << 30;
     if let Some(mib) = std::env::var("PNIX_EVALD_MAX_RESIDENT_MIB")
@@ -1437,7 +1460,7 @@ fn resident_limit() -> u64 {
     let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     let total = u64::try_from(pages).unwrap_or(0) * u64::try_from(page).unwrap_or(0);
-    (total / 8).clamp(GIB, 4 * GIB)
+    (total / 4).clamp(2 * GIB, 4 * GIB)
 }
 
 fn serve(socket: &Path) -> Result<(), String> {
@@ -1506,8 +1529,19 @@ fn serve(socket: &Path) -> Result<(), String> {
             break;
         }
         if resident_bytes().is_some_and(|bytes| bytes > limit) {
-            eprintln!("pnix-evald: above {} MiB, exiting", limit >> 20);
-            break;
+            let live = collect_garbage();
+            if live.is_none_or(|bytes| bytes > limit) {
+                eprintln!(
+                    "pnix-evald: above {} MiB after collecting garbage, exiting",
+                    limit >> 20
+                );
+                break;
+            }
+            eprintln!(
+                "pnix-evald: collected garbage; {} MiB in use, {} MiB resident",
+                live.unwrap_or(0) >> 20,
+                resident_bytes().unwrap_or(0) >> 20
+            );
         }
     }
     if owns_socket {

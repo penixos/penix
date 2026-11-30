@@ -48,6 +48,7 @@ unsafe extern "C" {
     pub fn nix_libutil_init(context: *mut nix_c_context) -> nix_err;
     pub fn nix_libstore_init(context: *mut nix_c_context) -> nix_err;
     pub fn nix_libexpr_init(context: *mut nix_c_context) -> nix_err;
+    pub fn nix_gc_now();
     pub fn nix_setting_set(
         context: *mut nix_c_context,
         key: *const c_char,

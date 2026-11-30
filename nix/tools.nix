@@ -89,7 +89,11 @@ let
 
   editOracle = pkgs.writeShellApplication {
     name = "pnix-edit-oracle";
-    runtimeInputs = [ pkgs.git ];
+    runtimeInputs = [
+      pkgs.git
+      pkgs.gnutar
+      pkgs.gzip
+    ];
     text = ''
       export PNIX_EDIT_ORACLE_NIXPKGS=${nixpkgs}
       export PNIX_EDIT_ORACLE_CANDIDATE=${lib.getExe pnix}

@@ -1,3 +1,54 @@
+Answers and kept values depend on the inputs they used.
+
+An answer depended on every node of the lock file, and kept values were
+named by the locked versions of every input that is not local: a commit
+that moved any pin, eight in ten commits of a real configuration, dropped
+every answer and every kept value, so taking values cost more than it
+saved and was opt-in.
+
+callFlake now computes each node's share key (its locked attributes and
+the keys of the nodes its inputs resolve to; before, call-flake.nix
+computed them) and gives each shared input's result an event naming the
+node and the digest of its key. What used the input carries the event;
+what did not, does not. An answer records a shared input only if it
+carries its event, and holds while the node's key is the same. Kept
+values are named by the checkout and the shape of the lock file, and an
+input's event decides whether a value that used it is taken. Inputs
+without a key (overridden, relative, build-time) are still covered by
+the whole lock.
+
+With that, values across revisions are on by default; PNIX_KEEP_VALUES=0
+turns them off.
+
+diff --git a/src/libexpr-c/nix_api_expr.cc b/src/libexpr-c/nix_api_expr.cc
+index ab00bf5..7788a6b 100644
+--- a/src/libexpr-c/nix_api_expr.cc
++++ b/src/libexpr-c/nix_api_expr.cc
+@@ -132,8 +132,9 @@ nix_err nix_eval_state_pnix_record_reads(nix_c_context * context, EvalState * st
+             return st->pnixRecorded(path);
+         };
+         nix::pnixdeps::enabled = std::getenv("PNIX_DEPS") == nullptr || std::string(std::getenv("PNIX_DEPS")) != "0";
+-        nix::pnixdeps::keepValues = nix::pnixdeps::enabled
+-                                    && std::getenv("PNIX_KEEP_VALUES") && std::string(std::getenv("PNIX_KEEP_VALUES")) == "1";
++        nix::pnixdeps::keepValues =
++            nix::pnixdeps::enabled
++            && !(std::getenv("PNIX_KEEP_VALUES") && std::string(std::getenv("PNIX_KEEP_VALUES")) == "0");
+     }
+     NIXC_CATCH_ERRS
+ }
+diff --git a/src/libexpr-c/nix_api_expr.h b/src/libexpr-c/nix_api_expr.h
+index 971f1c6..59391cb 100644
+--- a/src/libexpr-c/nix_api_expr.h
++++ b/src/libexpr-c/nix_api_expr.h
+@@ -213,7 +213,7 @@ uint32_t nix_pnix_deps_unite(uint32_t a, uint32_t b);
+ /** @brief Whether dependency sets are recorded. */
+ bool nix_pnix_deps_enabled();
+ 
+-/** @brief Whether kept values are taken across revisions (PNIX_KEEP_VALUES=1). */
++/** @brief Whether kept values are taken across revisions (on unless PNIX_KEEP_VALUES=0). */
+ bool nix_pnix_keep_values();
+ 
+ /**
 diff --git a/src/libexpr/eval.cc b/src/libexpr/eval.cc
 index 0deddc6..90be092 100644
 --- a/src/libexpr/eval.cc
@@ -206,10 +257,10 @@ index a1c483f..35793a7 100644
        inherit outPath sourceInfo;
      }
 diff --git a/src/libflake/flake.cc b/src/libflake/flake.cc
-index 3925d3a..ebf3f26 100644
+index 3925d3a..93217a7 100644
 --- a/src/libflake/flake.cc
 +++ b/src/libflake/flake.cc
-@@ -1008,6 +1008,71 @@ lockFlake(const Settings & settings, EvalState & state, const SourcePath & flake
+@@ -1008,6 +1008,72 @@ lockFlake(const Settings & settings, EvalState & state, const SourcePath & flake
      return lockFlake(settings, state, fakeRef, lockFlags, readFlake(state, fakeRef, fakeRef, fakeRef, flakeDir, {}));
  }
  
@@ -262,9 +313,10 @@ index 3925d3a..ebf3f26 100644
 +                        inputs[inputName] = *inputKey;
 +                    }
 +                if (all)
-+                    key = nlohmann::json{
-+                        {"locked", node["locked"]}, {"flake", node.value("flake", true)}, {"inputs", inputs}}
-+                              .dump();
++                    key =
++                        nlohmann::json{
++                            {"locked", node["locked"]}, {"flake", node.value("flake", true)}, {"inputs", inputs}}
++                            .dump();
 +            }
 +        } catch (nlohmann::json::exception &) {
 +            key.reset();
@@ -281,7 +333,7 @@ index 3925d3a..ebf3f26 100644
  void callFlake(EvalState & state, const LockedFlake & lockedFlake, Value & vRes)
  {
      auto [lockFileStr, keyMap] = lockedFlake.lockFile.to_string();
-@@ -1046,27 +1111,71 @@ void callFlake(EvalState & state, const LockedFlake & lockedFlake, Value & vRes)
+@@ -1046,27 +1112,72 @@ void callFlake(EvalState & state, const LockedFlake & lockedFlake, Value & vRes)
      auto vLocks = state.allocValue();
      vLocks->mkString(lockFileStr, state.mem);
  
@@ -306,7 +358,8 @@ index 3925d3a..ebf3f26 100644
 +        vKey.mkString(*key, state.mem);
 +        if (rootKey) {
 +            auto digest = hashString(HashAlgorithm::SHA256, *key).to_string(HashFormat::Base16, false);
-+            events.alloc(state.symbols.create(name)).mkString(*rootKey + "\x1fI\x1f" + name + "\x1f" + digest, state.mem);
++            events.alloc(state.symbols.create(name))
++                .mkString(*rootKey + "\x1fI\x1f" + name + "\x1f" + digest, state.mem);
 +            digests.emplace(name, std::move(digest));
 +        }
 +    }

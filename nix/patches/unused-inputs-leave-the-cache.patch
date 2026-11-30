@@ -1,17 +1,21 @@
-Cached files of an input's earlier revisions leave the evaluator.
+Shared values and cached files of earlier revisions leave the evaluator.
 
-The resident evaluator keeps the values of files in the store across
-requests, since those files cannot change. Every pin bump brings a new
-store path, though, and the old one's values stayed cached for as long as
-the evaluator lived: on 40 commits of a real NixOS configuration, memory
-in use grew from 1.0 to 4.2 GiB, in steps at commits that bumped an input
-carrying its own nixpkgs.
+The resident evaluator keeps two things across requests for good: the
+values `builtins.pnixShare` shares (every flake input's outputs and the
+package sets built from them) and the values of files in the store. Every
+pin bump brings new store paths and new keys, and the old ones stayed for
+as long as the evaluator lived: on 40 commits of a real NixOS
+configuration, memory in use grew from 1.0 to 4.2 GiB, in steps at
+commits that bumped an input carrying its own nixpkgs.
 
-Each file evaluated or taken from the cache now stamps its store path with
-the current generation, and a lock that follows evaluation starts the
-next one. A lock answered from stored answers starts none, so serving
-answers never lets a flake's inputs go cold. Files of store paths no
-generation of the last eight used are dropped when a flake is locked.
+Each shared value used and each file evaluated or taken from the cache
+now stamps its key or store path with the current generation, and a lock
+that follows evaluation starts the next one. A lock answered from stored
+answers starts none, so serving answers never lets a flake's inputs go
+cold. Shared values and files no generation of the last eight used are
+dropped when a flake is locked. The names `builtins.pnixIdentity` gave
+the overlays of a dropped input go with it, since the closures they name
+can now be freed and their addresses reused.
 
 diff --git a/src/libexpr/eval.cc b/src/libexpr/eval.cc
 index 90be092..129c14c 100644

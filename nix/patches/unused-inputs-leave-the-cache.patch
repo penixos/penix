@@ -177,15 +177,15 @@ index bd99d92..47f88be 100644
      void pnixResetChangingFiles();
  
 diff --git a/src/libexpr/primops.cc b/src/libexpr/primops.cc
-index 59d06b1..cb98c43 100644
+index 19e59b3..f0aad0f 100644
 --- a/src/libexpr/primops.cc
 +++ b/src/libexpr/primops.cc
-@@ -1292,6 +1292,8 @@ static void prim_pnixShare(EvalState & state, const PosIdx pos, Value ** args, V
+@@ -1297,6 +1297,8 @@ static void prim_pnixShare(EvalState & state, const PosIdx pos, Value ** args, V
          v = *args[1];
          return;
      }
 +    if (state.pnixReads->enabled)
-+        state.pnixNoteShare(key);
++        state.pnixNoteShare(*key);
      Value * shared = nullptr;
      state.sharedValues->try_emplace_and_cvisit(
-         key,
+         *key,

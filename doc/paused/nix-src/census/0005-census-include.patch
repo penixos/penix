@@ -1,0 +1,21 @@
+From 0477e05f9443d622d35ed940a85809f96af99428 Mon Sep 17 00:00:00 2001
+From: Yakov Karpov <yakovkarpoff@gmail.com>
+Date: Tue, 1 Dec 2026 00:04:26 +0200
+Subject: [PATCH 5/5] census: include
+
+---
+ src/libexpr/pnix-census.cc | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/libexpr/pnix-census.cc b/src/libexpr/pnix-census.cc
+index a2d2613..5ecada7 100644
+--- a/src/libexpr/pnix-census.cc
++++ b/src/libexpr/pnix-census.cc
+@@ -6,6 +6,7 @@
+ #  include <gc/gc_mark.h>
+ #endif
+ 
++#include <boost/unordered/concurrent_flat_map.hpp>
+ #include <boost/unordered/unordered_flat_set.hpp>
+ #include <dlfcn.h>
+ #include <cstdio>

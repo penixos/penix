@@ -1,0 +1,43 @@
+From b92b51fdbb90418b98581decb8f4ee0ff9543ef2 Mon Sep 17 00:00:00 2001
+From: Yakov Karpov <yakovkarpoff@gmail.com>
+Date: Mon, 30 Nov 2026 23:26:24 +0200
+Subject: [PATCH 4/4] local sources: the current revision's files stay cached
+
+---
+ src/libexpr/eval.cc | 18 +++++++++++++++---
+ 1 file changed, 15 insertions(+), 3 deletions(-)
+
+diff --git a/src/libexpr/eval.cc b/src/libexpr/eval.cc
+index 90be092..f5ef79b 100644
+--- a/src/libexpr/eval.cc
++++ b/src/libexpr/eval.cc
+@@ -1286,14 +1286,26 @@ bool EvalState::pnixRecorded(const SourcePath & path)
+ 
+ void EvalState::pnixResetChangingFiles()
+ {
+-    /* A file in the store other than a local source's copy cannot change,
+-       so its value stays; everything else is evaluated again. */
++    /* A file in the store cannot change, so its value stays, except that a
++       local source's earlier revisions are let go: a copy that is not
++       what its checkout has mounted most recently. The current revision's
++       files stay, so requests made together for one revision do not
++       evaluate them again for each other. Files outside the store can
++       change and are evaluated again. */
++    std::set<std::string> current;
++    {
++        std::lock_guard lock(pnixReads->mutex);
++        for (auto & [_, log] : pnixReads->current)
++            if (log)
++                current.insert(log->storePath);
++    }
+     auto changing = [&](const SourcePath & path) {
+         auto abs = path.path.abs();
+         auto storeDir = store->storeDir + "/";
+         if (!abs.starts_with(storeDir))
+             return true;
+-        return pnixReadLog(abs.substr(0, abs.find('/', storeDir.size()))) != nullptr;
++        auto storePath = abs.substr(0, abs.find('/', storeDir.size()));
++        return pnixReadLog(storePath) != nullptr && !current.contains(storePath);
+     };
+     importResolutionCache->erase_if([&](auto & kv) { return changing(kv.first) || changing(kv.second); });
+     fileEvalCache->erase_if([&](auto & kv) { return changing(kv.first); });

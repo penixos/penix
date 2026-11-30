@@ -1,0 +1,45 @@
+From 31ae07eb48e634123700ddc0dead655aae675948 Mon Sep 17 00:00:00 2001
+From: Yakov Karpov <yakovkarpoff@gmail.com>
+Date: Tue, 1 Dec 2026 00:01:59 +0200
+Subject: [PATCH 4/5] census: friend, kind 0
+
+---
+ src/libexpr/include/nix/expr/eval.hh | 4 ++++
+ src/libexpr/pnix-census.cc           | 2 +-
+ 2 files changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/src/libexpr/include/nix/expr/eval.hh b/src/libexpr/include/nix/expr/eval.hh
+index e22d106..ca013dc 100644
+--- a/src/libexpr/include/nix/expr/eval.hh
++++ b/src/libexpr/include/nix/expr/eval.hh
+@@ -383,6 +383,8 @@ private:
+     Statistics stats;
+ };
+ 
++void pnixCensus(EvalState & state);
++
+ class EvalState : public std::enable_shared_from_this<EvalState>
+ {
+ public:
+@@ -652,6 +654,8 @@ private:
+      */
+     const ref<boost::concurrent_flat_map<SourcePath, RootValue>> fileEvalCache;
+ 
++    friend void pnixCensus(EvalState & state);
++
+     /**
+      * Associate source positions of certain AST nodes with their preceding doc comment, if they have one.
+      * Grouped by file.
+diff --git a/src/libexpr/pnix-census.cc b/src/libexpr/pnix-census.cc
+index c7a582e..a2d2613 100644
+--- a/src/libexpr/pnix-census.cc
++++ b/src/libexpr/pnix-census.cc
+@@ -44,7 +44,7 @@ struct Census
+             size_t size = 0;
+             int kind = GC_get_kind_and_size(base, &size);
+             bytes += size;
+-            if (kind == GC_I_PTRFREE)
++            if (kind == 0 /* pointer-free */)
+                 continue;
+             for (size_t off = 0; off + sizeof(void *) <= size; off += sizeof(void *))
+                 if (auto q = *(void **) ((char *) base + off))

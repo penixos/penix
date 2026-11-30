@@ -1,0 +1,45 @@
+name: Checks
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+        with:
+          extra_nix_config: |
+            extra-substituters = https://cache.pnix.dev
+            extra-trusted-public-keys = pnix-cache-1:xO+EQ7sSLhSXLxFDK6eMaQZlCHt8Zc5Y7mdbJiBs4v4=
+      - name: Flake checks
+        run: nix flake check -L
+      - name: Edit oracle
+        run: nix run .#edit-oracle -- 16
+      - name: Derivation oracle
+        run: nix run .#oracle
+
+  darwin:
+    if: github.server_url == 'https://github.com'
+    runs-on: macos-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+        with:
+          extra_nix_config: |
+            extra-substituters = https://cache.pnix.dev
+            extra-trusted-public-keys = pnix-cache-1:xO+EQ7sSLhSXLxFDK6eMaQZlCHt8Zc5Y7mdbJiBs4v4=
+      - name: Flake checks
+        run: nix flake check -L

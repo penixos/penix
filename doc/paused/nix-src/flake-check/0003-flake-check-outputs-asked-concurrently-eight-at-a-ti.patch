@@ -1,0 +1,156 @@
+From ba67e941c404e43c231f735e2df8110d2d0c60a1 Mon Sep 17 00:00:00 2001
+From: Yakov Karpov <yakovkarpoff@gmail.com>
+Date: Mon, 30 Nov 2026 23:19:35 +0200
+Subject: [PATCH 3/4] flake check: outputs asked concurrently, eight at a time
+
+---
+ src/nix/flake.cc | 121 +++++++++++++++++++++++++++++++----------------
+ 1 file changed, 81 insertions(+), 40 deletions(-)
+
+diff --git a/src/nix/flake.cc b/src/nix/flake.cc
+index 28a3583..b92d1fb 100644
+--- a/src/nix/flake.cc
++++ b/src/nix/flake.cc
+@@ -30,6 +30,7 @@
+ #include "nix/store/names.hh"
+ 
+ #include <filesystem>
++#include <future>
+ #include <nlohmann/json.hpp>
+ #include <iomanip>
+ 
+@@ -396,54 +397,94 @@ struct CmdFlakeCheck : FlakeCommand, MixPrintOutPaths, MixOutLinkBase, MixFlakeS
+         if (!plan)
+             return false;
+         try {
+-            std::vector<std::pair<DerivedPath, AttrPath>> found;
+-            std::vector<std::pair<std::string, bool>> done;
++            /* Each output in a request of its own, all at once: the
++               evaluator answers them in parallel, as the command would
++               evaluate them. */
++            struct Asked
++            {
++                std::string attrPath;
++                bool check = false;
++                std::optional<std::future<std::optional<DerivedPath>>> built;
++                std::optional<std::future<bool>> isDerivation;
++            };
++            std::vector<Asked> asked;
+             for (auto & leaf : plan->at("leaves")) {
+                 if (!leaf.at("failedEvalChecks").empty())
+                     return false;
+-                auto attrPath = leaf.at("attrPath").get<std::string>();
++                Asked a{.attrPath = leaf.at("attrPath").get<std::string>()};
+                 if (!leaf.contains("derivation")) {
+-                    done.emplace_back(attrPath, false);
++                    asked.push_back(std::move(a));
+                     continue;
+                 }
+                 auto fragment = leaf.at("derivation").get<std::string>();
+-                if (buildAll || leaf.at("check").get<bool>()) {
+-                    InstallableFlake installable(
+-                        nullptr,
+-                        getEvalState(),
+-                        getFlakeRef(),
+-                        fragment,
+-                        ExtendedOutputsSpec::Explicit{OutputsSpec::All{}},
+-                        {"nix-build"},
+-                        lockFlags,
+-                        getDefaultFlakeSchemas());
+-                    auto paths = pnix::derivedPaths(installable);
+-                    if (!paths || paths->size() != 1)
+-                        return false;
+-                    auto built = std::get_if<DerivedPath::Built>(&paths->front().path.raw());
+-                    if (!built)
+-                        return false;
+-                    found.emplace_back(
+-                        DerivedPath::Built{.drvPath = built->drvPath, .outputs = OutputsSpec::All{}},
+-                        AttrPath::parse(state, attrPath));
+-                    if (!build)
+-                        done.emplace_back(attrPath, false);
+-                } else {
+-                    InstallableFlake installable(
+-                        nullptr,
+-                        getEvalState(),
+-                        getFlakeRef(),
+-                        fragment + ".type",
+-                        ExtendedOutputsSpec::Default{},
+-                        {"nix-build"},
+-                        lockFlags,
+-                        getDefaultFlakeSchemas());
+-                    auto type = pnix::value(installable, state);
+-                    if (!type || type->type() != nString || type->string_view() != "derivation")
+-                        return false;
+-                    done.emplace_back(attrPath, true);
+-                }
++                a.check = buildAll || leaf.at("check").get<bool>();
++                if (a.check)
++                    a.built = std::async(std::launch::async, [this, fragment]() -> std::optional<DerivedPath> {
++                        InstallableFlake installable(
++                            nullptr,
++                            getEvalState(),
++                            getFlakeRef(),
++                            fragment,
++                            ExtendedOutputsSpec::Explicit{OutputsSpec::All{}},
++                            {"nix-build"},
++                            lockFlags,
++                            getDefaultFlakeSchemas());
++                        auto paths = pnix::derivedPaths(installable);
++                        if (!paths || paths->size() != 1)
++                            return std::nullopt;
++                        auto built = std::get_if<DerivedPath::Built>(&paths->front().path.raw());
++                        if (!built)
++                            return std::nullopt;
++                        return DerivedPath::Built{.drvPath = built->drvPath, .outputs = OutputsSpec::All{}};
++                    });
++                else
++                    a.isDerivation = std::async(std::launch::async, [this, fragment, &state]() {
++                        InstallableFlake installable(
++                            nullptr,
++                            getEvalState(),
++                            getFlakeRef(),
++                            fragment + ".type",
++                            ExtendedOutputsSpec::Default{},
++                            {"nix-build"},
++                            lockFlags,
++                            getDefaultFlakeSchemas());
++                        auto type = pnix::value(installable, state);
++                        return type && type->type() == nString && type->string_view() == "derivation";
++                    });
++                asked.push_back(std::move(a));
++                /* At most eight at a time, so that a flake with many
++                   outputs does not start as many evaluations at once. */
++                if (asked.size() % 8 == 0)
++                    for (auto & b : asked) {
++                        if (b.built)
++                            b.built->wait();
++                        if (b.isDerivation)
++                            b.isDerivation->wait();
++                    }
+             }
++            std::vector<std::pair<DerivedPath, AttrPath>> found;
++            std::vector<std::pair<std::string, bool>> done;
++            bool all = true;
++            for (auto & a : asked) {
++                if (a.built) {
++                    auto path = a.built->get();
++                    if (!path)
++                        all = false;
++                    else {
++                        found.emplace_back(*path, AttrPath::parse(state, a.attrPath));
++                        if (!build)
++                            done.emplace_back(a.attrPath, false);
++                    }
++                } else if (a.isDerivation) {
++                    if (!a.isDerivation->get())
++                        all = false;
++                    else
++                        done.emplace_back(a.attrPath, true);
++                } else
++                    done.emplace_back(a.attrPath, false);
++            }
++            if (!all)
++                return false;
+             for (auto & output : plan->at("unchecked"))
+                 uncheckedOutputs.insert(output.get<std::string>());
+             for (auto & system : plan->at("omittedSystems"))

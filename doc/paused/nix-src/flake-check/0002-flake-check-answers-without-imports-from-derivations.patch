@@ -1,0 +1,105 @@
+From 3fdf4c672fa587a6a9cda4d845572c060d9cda92 Mon Sep 17 00:00:00 2001
+From: Yakov Karpov <yakovkarpoff@gmail.com>
+Date: Mon, 30 Nov 2026 23:15:08 +0200
+Subject: [PATCH 2/4] flake check: answers without imports from derivations for
+ callers that forbid them
+
+---
+ src/libcmd/pnix-serve.cc                  | 15 ++++++++++++++-
+ src/libexpr/include/nix/expr/pnix-deps.hh |  7 +++++++
+ src/libexpr/pnix-deps.cc                  |  2 ++
+ src/libexpr/primops.cc                    |  1 +
+ 4 files changed, 24 insertions(+), 1 deletion(-)
+
+diff --git a/src/libcmd/pnix-serve.cc b/src/libcmd/pnix-serve.cc
+index ce634ff..b493934 100644
+--- a/src/libcmd/pnix-serve.cc
++++ b/src/libcmd/pnix-serve.cc
+@@ -1,4 +1,5 @@
+ #include "nix/cmd/pnix.hh"
++#include "nix/expr/pnix-deps.hh"
+ #include "nix/cmd/flake-schemas.hh"
+ #include "nix/cmd/installable-flake.hh"
+ #include "nix/cmd/installable-value.hh"
+@@ -100,11 +101,20 @@ std::string serve(ref<EvalState> state, const std::string & requestText)
+        answer is the caller's when each of them is the caller's too. */
+     auto & theirs = request.at("settings");
+     std::string differing;
+-    for (auto & [name, value] : settings().items())
++    /* A caller that does not allow importing from derivations (nix flake
++       check --no-build) gets an answer that did not import from one. */
++    bool noImports = false;
++    for (auto & [name, value] : settings().items()) {
++        if (name == "allow-import-from-derivation" && value == "true" && theirs.value(name, "") == "false") {
++            noImports = true;
++            continue;
++        }
+         if (!theirs.contains(name) || theirs.at(name) != value)
+             differing += (differing.empty() ? "" : ", ") + name;
++    }
+     if (!differing.empty())
+         return pass("the evaluator runs with other values of " + differing);
++    auto importsBefore = pnixdeps::importsFromDerivations.load(std::memory_order_relaxed);
+ 
+     auto baseDir = request.at("cwd").get<std::string>();
+     auto flakeRef = parseFlakeRef(state->fetchSettings, request.at("flake").get<std::string>(), baseDir, true);
+@@ -241,6 +251,9 @@ std::string serve(ref<EvalState> state, const std::string & requestText)
+     } else
+         return pass("unknown kind of request");
+ 
++    if (noImports && pnixdeps::importsFromDerivations.load(std::memory_order_relaxed) != importsBefore)
++        return pass("evaluation imported from a derivation, which the caller does not allow");
++
+     return nlohmann::json{{"ok", std::move(result)}}.dump();
+ }
+ 
+diff --git a/src/libexpr/include/nix/expr/pnix-deps.hh b/src/libexpr/include/nix/expr/pnix-deps.hh
+index 62b05d8..4f75ce6 100644
+--- a/src/libexpr/include/nix/expr/pnix-deps.hh
++++ b/src/libexpr/include/nix/expr/pnix-deps.hh
+@@ -8,6 +8,7 @@
+  * whoever uses it. Turned on with PNIX_DEPS=1.
+  */
+ 
++#include <atomic>
+ #include <cstdint>
+ #include <functional>
+ #include <string>
+@@ -30,6 +31,12 @@ using Set = uint32_t;
+ 
+ extern bool enabled;
+ 
++/**
++ * Imports from derivations this process has made: a request that must not
++ * import from a derivation compares it before and after.
++ */
++extern std::atomic<uint64_t> importsFromDerivations;
++
+ /** The set holding one event, by key. */
+ Set event(std::string_view key);
+ 
+diff --git a/src/libexpr/pnix-deps.cc b/src/libexpr/pnix-deps.cc
+index 2d8af72..700a5ad 100644
+--- a/src/libexpr/pnix-deps.cc
++++ b/src/libexpr/pnix-deps.cc
+@@ -17,6 +17,8 @@ namespace nix::pnixdeps {
+ 
+ thread_local bool parsing = false;
+ 
++std::atomic<uint64_t> importsFromDerivations{0};
++
+ bool enabled = [] {
+     auto v = std::getenv("PNIX_DEPS");
+     return v && *v && std::string(v) != "0";
+diff --git a/src/libexpr/primops.cc b/src/libexpr/primops.cc
+index 19e59b3..ccf1b0e 100644
+--- a/src/libexpr/primops.cc
++++ b/src/libexpr/primops.cc
+@@ -119,6 +119,7 @@ StringMap EvalState::realiseContext(const NixStringContext & context, StorePathS
+ 
+         if (settings.traceImportFromDerivation)
+             warn("built '%1%' during evaluation due to an import from derivation", drvs.begin()->to_string(*store));
++        pnixdeps::importsFromDerivations.fetch_add(1, std::memory_order_relaxed);
+     }
+ 
+     /* Build/substitute the context. */

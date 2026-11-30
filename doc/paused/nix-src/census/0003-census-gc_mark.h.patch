@@ -1,0 +1,24 @@
+From 28cc6f998e108d77297b2de499713bc2996751b3 Mon Sep 17 00:00:00 2001
+From: Yakov Karpov <yakovkarpoff@gmail.com>
+Date: Mon, 30 Nov 2026 23:59:31 +0200
+Subject: [PATCH 3/5] census: gc_mark.h
+
+---
+ src/libexpr/pnix-census.cc | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/src/libexpr/pnix-census.cc b/src/libexpr/pnix-census.cc
+index 150275f..c7a582e 100644
+--- a/src/libexpr/pnix-census.cc
++++ b/src/libexpr/pnix-census.cc
+@@ -2,6 +2,10 @@
+ #include "nix/expr/root-value.hh"
+ #include "nix/expr/eval-gc.hh"
+ 
++#if NIX_USE_BOEHMGC
++#  include <gc/gc_mark.h>
++#endif
++
+ #include <boost/unordered/unordered_flat_set.hpp>
+ #include <dlfcn.h>
+ #include <cstdio>

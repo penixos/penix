@@ -1,0 +1,105 @@
+From ed7df6829ed9541323c0c846a4ca1ba5e8b3e498 Mon Sep 17 00:00:00 2001
+From: Yakov Karpov <yakovkarpoff@gmail.com>
+Date: Mon, 30 Nov 2026 20:50:33 +0200
+Subject: [PATCH 1/2] seed: inputs' own values carry their event
+
+---
+ src/libexpr/primops.cc      | 31 +++++++++++++++++++++++++++++++
+ src/libflake/call-flake.nix |  9 ++++++++-
+ src/libflake/flake.cc       |  5 ++++-
+ 3 files changed, 43 insertions(+), 2 deletions(-)
+
+diff --git a/src/libexpr/primops.cc b/src/libexpr/primops.cc
+index 19e59b3..abf9813 100644
+--- a/src/libexpr/primops.cc
++++ b/src/libexpr/primops.cc
+@@ -4,6 +4,7 @@
+ #include "nix/expr/eval-inline.hh"
+ #include "nix/expr/eval.hh"
+ #include "nix/expr/pnix-deps.hh"
++#include "nix/util/finally.hh"
+ #include "nix/expr/eval-settings.hh"
+ #include "nix/expr/gc-small-vector.hh"
+ #include "nix/expr/json-to-value.hh"
+@@ -1408,6 +1409,36 @@ static void prim_pnixInputUse(EvalState & state, const PosIdx pos, Value ** args
+     pnixdeps::attach(v, set);
+ }
+ 
++static void prim_pnixSeeded(EvalState & state, const PosIdx pos, Value ** args, Value & v)
++{
++    NixStringContext context;
++    auto event =
++        state.forceString(*args[0], context, pos, "while evaluating the first argument passed to builtins.pnixSeeded");
++    if (!pnixdeps::enabled) {
++        state.callFunction(*args[1], *args[0], v, pos);
++        return;
++    }
++    /* What the call makes, and every thunk it creates, starts from the
++       event alone, not from whatever its caller had used. */
++    auto outer = EvalState::evalContext.pnixDeps;
++    EvalState::evalContext.pnixDeps = pnixdeps::event(event);
++    Finally restore(
++        [&]() { EvalState::evalContext.pnixDeps = pnixdeps::unite(outer, EvalState::evalContext.pnixDeps); });
++    state.callFunction(*args[1], *args[0], v, pos);
++}
++
++static RegisterPrimOp primop_pnixSeeded({
++    .name = "__pnixSeeded",
++    .args = {"event", "f"},
++    .doc = R"(
++      Call *f* with *event*, starting from *event* as what has been used,
++      so that everything the call makes depends on it: the result of a flake
++      input, made by the input's own code, depends on the input's version
++      wherever it is reached from.
++    )",
++    .impl = prim_pnixSeeded,
++});
++
+ static RegisterPrimOp primop_pnixInputUse({
+     .name = "__pnixInputUse",
+     .args = {"event", "input"},
+diff --git a/src/libflake/call-flake.nix b/src/libflake/call-flake.nix
+index 0e3361e..37ec994 100644
+--- a/src/libflake/call-flake.nix
++++ b/src/libflake/call-flake.nix
+@@ -64,8 +64,15 @@ let
+ 
+   inherit (pnix) shareKeys;
+ 
++  # While a resident evaluator keeps values across revisions, each shared
++  # input is made inside builtins.pnixSeeded with its event, so that what its
++  # own code makes depends on its version too, not only what reaches it
++  # through `inputs`.
++  seeded = key: f: if pnix.events ? ${key} then builtins.pnixSeeded pnix.events.${key} f else f null;
++
+   allNodes = mapAttrs (
+     key: node:
++    seeded key (_:
+     let
+       hasOverride = overrides ? ${key};
+       isRelative = isRelativeNode node;
+@@ -149,7 +156,7 @@ let
+         if pnix.events ? ${key} then builtins.pnixInputUse pnix.events.${key} shared else shared;
+ 
+       inherit outPath sourceInfo;
+-    }
++    })
+   ) lockFile.nodes;
+ 
+ in
+diff --git a/src/libflake/flake.cc b/src/libflake/flake.cc
+index 93217a7..c7470d2 100644
+--- a/src/libflake/flake.cc
++++ b/src/libflake/flake.cc
+@@ -1129,7 +1129,10 @@ void callFlake(EvalState & state, const LockedFlake & lockedFlake, Value & vRes)
+             vKey.mkNull();
+             continue;
+         }
+-        vKey.mkString(*key, state.mem);
++        /* Values made inside a shared input carry the event of the flake
++           that called it, so while values are kept across revisions an
++           input is shared only within one flake. */
++        vKey.mkString(rootKey && pnixdeps::keepValues ? *rootKey + "\x1f" + *key : *key, state.mem);
+         if (rootKey) {
+             auto digest = hashString(HashAlgorithm::SHA256, *key).to_string(HashFormat::Base16, false);
+             events.alloc(state.symbols.create(name))

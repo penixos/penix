@@ -1,0 +1,122 @@
+From ca5a4bebc7dbd930400de51524c13399820efa31 Mon Sep 17 00:00:00 2001
+From: Yakov Karpov <yakovkarpoff@gmail.com>
+Date: Mon, 30 Nov 2026 23:04:45 +0200
+Subject: [PATCH 1/5] rootstats (debug)
+
+---
+ src/libexpr/include/nix/expr/root-value.hh |  3 ++
+ src/libexpr/root-value.cc                  | 41 +++++++++++++++++++++-
+ src/libflake-c/nix_api_flake.cc            |  7 ++--
+ 3 files changed, 48 insertions(+), 3 deletions(-)
+
+diff --git a/src/libexpr/include/nix/expr/root-value.hh b/src/libexpr/include/nix/expr/root-value.hh
+index 7d5fa87..c53e428 100644
+--- a/src/libexpr/include/nix/expr/root-value.hh
++++ b/src/libexpr/include/nix/expr/root-value.hh
+@@ -77,4 +77,7 @@ public:
+     }
+ };
+ 
++/** Live root values by the code that made them, on stderr (PNIX_ROOT_STATS). */
++void printRootStats();
++
+ } // namespace nix
+diff --git a/src/libexpr/root-value.cc b/src/libexpr/root-value.cc
+index d1ba0e3..ef16975 100644
+--- a/src/libexpr/root-value.cc
++++ b/src/libexpr/root-value.cc
+@@ -1,6 +1,13 @@
+ #include "nix/expr/root-value.hh"
+ #include "nix/expr/eval-gc.hh"
+ #include "nix/util/sync.hh"
++#include <dlfcn.h>
++#include <cstdio>
++#include <cstdlib>
++#include <map>
++#include <unordered_map>
++#include <vector>
++#include <algorithm>
+ 
+ namespace nix {
+ 
+@@ -36,8 +43,36 @@ static auto & freeSlots = *new Sync<Slot *>{nullptr};
+ 
+ #endif
+ 
+-RootValue::RootValue(Value * v)
++static const bool rootStats = std::getenv("PNIX_ROOT_STATS") != nullptr;
++static auto & rootSites = *new Sync<std::unordered_map<void *, void *>>;
++
++void printRootStats()
+ {
++    std::map<void *, size_t> bySite;
++    {
++        auto sites(rootSites.lock());
++        for (auto & [slot, site] : *sites)
++            bySite[site]++;
++    }
++    std::vector<std::pair<size_t, void *>> top;
++    size_t total = 0;
++    for (auto & [site, n] : bySite) {
++        top.emplace_back(n, site);
++        total += n;
++    }
++    std::sort(top.rbegin(), top.rend());
++    std::fprintf(stderr, "pnix-roots: %zu live\n", total);
++    for (size_t i = 0; i < top.size() && i < 12; ++i) {
++        Dl_info info{};
++        dladdr(top[i].second, &info);
++        std::fprintf(stderr, "pnix-roots:   %zu %s+%td %s\n", top[i].first, info.dli_sname ? info.dli_sname : "?",
++            (char *) top[i].second - (char *) info.dli_saddr, info.dli_fname ? info.dli_fname : "?");
++    }
++}
++
++[[gnu::noinline]] RootValue::RootValue(Value * v)
++{
++    void * site = __builtin_return_address(0);
+ #if NIX_USE_BOEHMGC
+     Slot * slot;
+     {
+@@ -59,6 +94,8 @@ RootValue::RootValue(Value * v)
+     slot->value = v;
+ 
+     this->slot = &slot->value;
++    if (rootStats)
++        rootSites.lock()->insert_or_assign(this->slot, site);
+ #else
+     this->slot = new Value *(v);
+ #endif
+@@ -69,6 +106,8 @@ void RootValue::freeRootValueSlot()
+ #if NIX_USE_BOEHMGC
+     /* Note: writing `nextFree` overwrites the `Value *`, so this also
+        stops the slot from keeping the value alive. */
++    if (rootStats)
++        rootSites.lock()->erase(slot);
+     auto s = reinterpret_cast<Slot *>(slot);
+     auto head(freeSlots.lock());
+     s->nextFree = *head;
+diff --git a/src/libflake-c/nix_api_flake.cc b/src/libflake-c/nix_api_flake.cc
+index c2fc99b..d6ea72d 100644
+--- a/src/libflake-c/nix_api_flake.cc
++++ b/src/libflake-c/nix_api_flake.cc
+@@ -11,6 +11,7 @@
+ #include "nix/flake/flake.hh"
+ #include "nix/cmd/pnix.hh"
+ #include "nix/expr/eval.hh"
++#include "nix/expr/root-value.hh"
+ #include "nix/expr/pnix-deps.hh"
+ #include "nix/expr/nixexpr.hh"
+ #include <map>
+@@ -444,8 +445,10 @@ nix_err nix_pnix_serve(
+             throw nix::Error("the evaluator's state is not owned by the C API");
+         if (nix::pnixdeps::keepValues)
+             nix::pnixdeps::newRequest();
+-        return call_nix_get_string_callback(
+-            nix::pnix::serve(nix::ref<nix::EvalState>(evalState->ownedState), request), callback, user_data);
++        auto answer = nix::pnix::serve(nix::ref<nix::EvalState>(evalState->ownedState), request);
++        if (std::getenv("PNIX_ROOT_STATS"))
++            nix::printRootStats();
++        return call_nix_get_string_callback(answer, callback, user_data);
+     }
+     NIXC_CATCH_ERRS
+ }

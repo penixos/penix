@@ -1,0 +1,165 @@
+From 06dd06d51fd6c6e5319cd95b56f44e9f267c556d Mon Sep 17 00:00:00 2001
+From: Yakov Karpov <yakovkarpoff@gmail.com>
+Date: Tue, 1 Dec 2026 00:12:48 +0200
+Subject: [PATCH] working sets: shared values of a flake's current lock only
+
+---
+ src/libexpr/eval.cc                  | 51 ++++++++++++++++++++++++++++
+ src/libexpr/include/nix/expr/eval.hh | 36 +++++++++++++++++++-
+ src/libexpr/primops.cc               |  2 ++
+ src/libflake/flake.cc                |  4 +++
+ 4 files changed, 92 insertions(+), 1 deletion(-)
+
+diff --git a/src/libexpr/eval.cc b/src/libexpr/eval.cc
+index 90be092..990db14 100644
+--- a/src/libexpr/eval.cc
++++ b/src/libexpr/eval.cc
+@@ -291,6 +291,7 @@ EvalState::EvalState(
+     , settings{settings}
+     , sharedValues(make_ref<decltype(sharedValues)::element_type>())
+     , pnixIdentities(make_ref<PnixIdentities>())
++    , pnixWorkingSets(make_ref<PnixWorkingSets>())
+     , pnixReads(make_ref<PnixReads>())
+     , symbols(StaticEvalSymbols::staticSymbolTable())
+     , repair(NoRepair)
+@@ -1284,8 +1285,58 @@ bool EvalState::pnixRecorded(const SourcePath & path)
+     return pnixReadLog(abs.substr(0, abs.find('/', storeDir.size()))) != nullptr;
+ }
+ 
++void EvalState::pnixWorkingSetUse(const std::string & key)
++{
++    std::lock_guard lock(pnixWorkingSets->mutex);
++    auto & sets = *pnixWorkingSets;
++    if (auto i = sets.byCheckout.find(sets.current); i != sets.byCheckout.end())
++        i->second.used.insert(key);
++}
++
++void EvalState::pnixWorkingSetStart(const std::string & checkout, const std::string & lockFile)
++{
++    std::vector<std::string> letGo;
++    {
++        std::lock_guard lock(pnixWorkingSets->mutex);
++        auto & sets = *pnixWorkingSets;
++        /* A flake whose previous lock's working set is still kept has
++           evaluated under its new lock if it used anything since: what
++           only the previous lock used goes now. */
++        std::set<std::string> live;
++        for (auto & [_, f] : sets.byCheckout)
++            live.insert(f.used.begin(), f.used.end());
++        for (auto & [_, f] : sets.byCheckout)
++            if (!f.previous.empty() && !f.used.empty() && f.changedIn < sets.requests) {
++                for (auto & key : f.previous)
++                    if (!live.contains(key))
++                        letGo.push_back(key);
++                f.previous.clear();
++            }
++        auto & f = sets.byCheckout[checkout];
++        if (f.lock != lockFile) {
++            f.previous.insert(f.used.begin(), f.used.end());
++            f.used.clear();
++            f.lock = lockFile;
++            f.changedIn = sets.requests;
++        }
++        sets.current = checkout;
++    }
++    if (letGo.empty())
++        return;
++    std::lock_guard lock(pnixIdentities->mutex);
++    for (auto & key : letGo) {
++        sharedValues->erase(key);
++        pnixIdentities->scanned.erase(key);
++        std::erase_if(pnixIdentities->names, [&](auto & kv) { return kv.second.starts_with(key + "/"); });
++    }
++}
++
+ void EvalState::pnixResetChangingFiles()
+ {
++    {
++        std::lock_guard lock(pnixWorkingSets->mutex);
++        pnixWorkingSets->requests++;
++    }
+     /* A file in the store other than a local source's copy cannot change,
+        so its value stays; everything else is evaluated again. */
+     auto changing = [&](const SourcePath & path) {
+diff --git a/src/libexpr/include/nix/expr/eval.hh b/src/libexpr/include/nix/expr/eval.hh
+index bd99d92..4e3c660 100644
+--- a/src/libexpr/include/nix/expr/eval.hh
++++ b/src/libexpr/include/nix/expr/eval.hh
+@@ -402,7 +402,8 @@ public:
+      * Names that `builtins.pnixIdentity` gives the overlays of flake
+      * inputs shared through `sharedValues`, keyed by the closure's
+      * environment and expression. Those closures live in shared values, so
+-     * their addresses are never reused.
++     * their addresses are not reused while the value is shared; a shared
++     * value that is let go takes its names with it.
+      */
+     struct PnixIdentities
+     {
+@@ -413,6 +414,39 @@ public:
+ 
+     const ref<PnixIdentities> pnixIdentities;
+ 
++    /**
++     * What each local flake's requests share (`builtins.pnixShare`) under
++     * its current lock file: the inputs and package sets of one revision.
++     * When a flake's lock changes, what its previous lock's requests used
++     * and no current lock's requests use is let go once a request has
++     * evaluated under the new lock, so the evaluator holds one lock's
++     * inputs per flake, as one evaluation does, not every revision's.
++     */
++    struct PnixWorkingSets
++    {
++        std::mutex mutex;
++        struct Flake
++        {
++            std::string lock;
++            std::set<std::string> used, previous;
++            /** The request in which the lock changed. */
++            uint64_t changedIn = 0;
++        };
++        std::map<std::string, Flake> byCheckout;
++        /** Requests started (one lock each). */
++        uint64_t requests = 0;
++        /** The flake whose request is being evaluated. */
++        std::string current;
++    };
++
++    const ref<PnixWorkingSets> pnixWorkingSets;
++
++    /** Note a flake's request starting under a lock file (callFlake). */
++    void pnixWorkingSetStart(const std::string & checkout, const std::string & lock);
++
++    /** Note a share key used by the current request. */
++    void pnixWorkingSetUse(const std::string & key);
++
+     /**
+      * What evaluations read from sources that can change from one evaluation
+      * to the next: local git checkouts and `path:` inputs. While recording is
+diff --git a/src/libexpr/primops.cc b/src/libexpr/primops.cc
+index 19e59b3..9f1b19b 100644
+--- a/src/libexpr/primops.cc
++++ b/src/libexpr/primops.cc
+@@ -1297,6 +1297,8 @@ static void prim_pnixShare(EvalState & state, const PosIdx pos, Value ** args, V
+         v = *args[1];
+         return;
+     }
++    if (state.pnixReads->enabled)
++        state.pnixWorkingSetUse(*key);
+     Value * shared = nullptr;
+     state.sharedValues->try_emplace_and_cvisit(
+         *key,
+diff --git a/src/libflake/flake.cc b/src/libflake/flake.cc
+index 93217a7..ab292ff 100644
+--- a/src/libflake/flake.cc
++++ b/src/libflake/flake.cc
+@@ -1112,6 +1112,10 @@ void callFlake(EvalState & state, const LockedFlake & lockedFlake, Value & vRes)
+     auto vLocks = state.allocValue();
+     vLocks->mkString(lockFileStr, state.mem);
+ 
++    if (state.pnixReads->enabled)
++        if (auto checkout = EvalState::pnixInputKey(lockedFlake.flake.lockedRef.input))
++            state.pnixWorkingSetStart(*checkout, lockFileStr);
++
+     /* The share keys, and for a resident evaluator recording what answers
+        depend on, the event each shared input's result carries: an answer
+        or a kept value that used an input depends on that input's key, not

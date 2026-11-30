@@ -1,0 +1,71 @@
+From 1de618612f85bebbf16b6ae79d180edae89ddf44 Mon Sep 17 00:00:00 2001
+From: Yakov Karpov <yakovkarpoff@gmail.com>
+Date: Mon, 30 Nov 2026 21:29:42 +0200
+Subject: [PATCH 2/2] compact: a set's record keeps its names
+
+---
+ src/libexpr/pnix-records.cc | 28 ++++++++++++++++++++--------
+ 1 file changed, 20 insertions(+), 8 deletions(-)
+
+diff --git a/src/libexpr/pnix-records.cc b/src/libexpr/pnix-records.cc
+index ccb37a0..10763bf 100644
+--- a/src/libexpr/pnix-records.cc
++++ b/src/libexpr/pnix-records.cc
+@@ -71,9 +71,14 @@ size_t slotIndex(const Value * p)
+     return (reinterpret_cast<uintptr_t>(p) >> 4) * 0x9E3779B97F4A7C15ULL >> (64 - 22);
+ }
+ 
++/* What a kept value is taken as: data as it is, or a set as its names
++   (each attribute has a record of its own). A set's record keeps only its
++   names, not the set: the old set's attributes, and everything their
++   closures reach, would keep each earlier revision alive. */
+ struct Record
+ {
+     std::shared_ptr<RootValue> value;
++    std::shared_ptr<std::vector<std::pair<Symbol, PosIdx>>> names;
+     Set deps;
+ };
+ 
+@@ -141,19 +146,18 @@ void takeInto(EvalState & state, uint32_t id, const Record & record, Value * rea
+ {
+     /* First, so that the thunks made for its attributes carry it. */
+     EvalState::evalContext.pnixDeps = unite(EvalState::evalContext.pnixDeps, record.deps);
+-    Value & old = ***record.value;
+-    if (old.type() == nAttrs) {
+-        auto attrs = state.buildBindings(old.attrs()->size());
+-        for (auto & attr : *old.attrs()) {
+-            auto childId = child(id, attr.name);
+-            attrs.insert(attr.name, childThunk(state, real, childId, true), attr.pos);
++    if (record.names) {
++        auto attrs = state.buildBindings(record.names->size());
++        for (auto & [name, pos] : *record.names) {
++            auto childId = child(id, name);
++            attrs.insert(name, childThunk(state, real, childId, true), pos);
+         }
+         Value taken;
+         taken.mkAttrs(attrs);
+         v = taken;
+         nameSet(v, id);
+     } else
+-        v = old;
++        v = ***record.value;
+     attach(v, record.deps);
+ }
+ 
+@@ -425,7 +429,15 @@ void keep(uint32_t id, const Value & v, Set deps)
+     }
+     nameSet(v, id);
+     nrKept++;
+-    records.insert_or_assign(id, Record{std::make_shared<RootValue>(gcCopy(v)), deps});
++    Record record{.deps = deps};
++    if (v.type() == nAttrs) {
++        record.names = std::make_shared<std::vector<std::pair<Symbol, PosIdx>>>();
++        record.names->reserve(v.attrs()->size());
++        for (auto & attr : *v.attrs())
++            record.names->emplace_back(attr.name, attr.pos);
++    } else
++        record.value = std::make_shared<RootValue>(gcCopy(v));
++    records.insert_or_assign(id, std::move(record));
+ }
+ 
+ } // namespace nix::pnixdeps

@@ -1,0 +1,202 @@
+From 128afe3742176f4782bf060f6854665ae09f664c Mon Sep 17 00:00:00 2001
+From: Yakov Karpov <yakovkarpoff@gmail.com>
+Date: Mon, 30 Nov 2026 23:53:56 +0200
+Subject: [PATCH 2/5] census (debug)
+
+---
+ src/libexpr/include/nix/expr/eval.hh       |  3 +
+ src/libexpr/include/nix/expr/root-value.hh |  4 +
+ src/libexpr/meson.build                    |  1 +
+ src/libexpr/pnix-census.cc                 | 93 ++++++++++++++++++++++
+ src/libexpr/root-value.cc                  | 13 +++
+ src/libflake-c/nix_api_flake.cc            |  2 +-
+ 6 files changed, 115 insertions(+), 1 deletion(-)
+ create mode 100644 src/libexpr/pnix-census.cc
+
+diff --git a/src/libexpr/include/nix/expr/eval.hh b/src/libexpr/include/nix/expr/eval.hh
+index bd99d92..e22d106 100644
+--- a/src/libexpr/include/nix/expr/eval.hh
++++ b/src/libexpr/include/nix/expr/eval.hh
+@@ -1539,6 +1539,9 @@ struct PushProvenance
+     }
+ };
+ 
++/** What each group of roots keeps alive, on stderr (debugging). */
++void pnixCensus(EvalState & state);
++
+ } // namespace nix
+ 
+ #include "nix/expr/eval-inline.hh"
+diff --git a/src/libexpr/include/nix/expr/root-value.hh b/src/libexpr/include/nix/expr/root-value.hh
+index c53e428..4f10966 100644
+--- a/src/libexpr/include/nix/expr/root-value.hh
++++ b/src/libexpr/include/nix/expr/root-value.hh
+@@ -1,4 +1,5 @@
+ #pragma once
++#include <functional>
+ ///@file
+ 
+ #include <memory>
+@@ -80,4 +81,7 @@ public:
+ /** Live root values by the code that made them, on stderr (PNIX_ROOT_STATS). */
+ void printRootStats();
+ 
++/** Each live root value with the code that made it (PNIX_ROOT_STATS). */
++void forEachRootValue(const std::function<void(void * site, Value * value)> & f);
++
+ } // namespace nix
+diff --git a/src/libexpr/meson.build b/src/libexpr/meson.build
+index 540e4fa..dd44afe 100644
+--- a/src/libexpr/meson.build
++++ b/src/libexpr/meson.build
+@@ -185,6 +185,7 @@ sources = files(
+   'eval-profiler.cc',
+   'eval-settings.cc',
+   'eval.cc',
++  'pnix-census.cc',
+   'pnix-deps.cc',
+   'pnix-regions.cc',
+   'pnix-records.cc',
+diff --git a/src/libexpr/pnix-census.cc b/src/libexpr/pnix-census.cc
+new file mode 100644
+index 0000000..150275f
+--- /dev/null
++++ b/src/libexpr/pnix-census.cc
+@@ -0,0 +1,93 @@
++#include "nix/expr/eval.hh"
++#include "nix/expr/root-value.hh"
++#include "nix/expr/eval-gc.hh"
++
++#include <boost/unordered/unordered_flat_set.hpp>
++#include <dlfcn.h>
++#include <cstdio>
++#include <map>
++#include <vector>
++
++namespace nix {
++
++#if NIX_USE_BOEHMGC
++
++namespace {
++
++/* What the collector would keep alive from some starting pointers, not
++   counting what an earlier walk already reached: objects are followed as
++   the collector follows them, through pointers to their start or a few
++   bytes past it (Nix tags pointers in its values). */
++struct Census
++{
++    boost::unordered_flat_set<uintptr_t> seen;
++
++    size_t walk(std::vector<void *> todo)
++    {
++        /* Roots may point into an object. */
++        for (auto & p : todo)
++            if (auto base = GC_base(p))
++                p = base;
++        size_t bytes = 0;
++        while (!todo.empty()) {
++            auto p = todo.back();
++            todo.pop_back();
++            auto base = GC_base(p);
++            if (!base || (char *) p - (char *) base >= 8)
++                continue;
++            if (!seen.insert((uintptr_t) base).second)
++                continue;
++            size_t size = 0;
++            int kind = GC_get_kind_and_size(base, &size);
++            bytes += size;
++            if (kind == GC_I_PTRFREE)
++                continue;
++            for (size_t off = 0; off + sizeof(void *) <= size; off += sizeof(void *))
++                if (auto q = *(void **) ((char *) base + off))
++                    todo.push_back(q);
++        }
++        return bytes;
++    }
++};
++
++} // namespace
++
++void pnixCensus(EvalState & state)
++{
++    GC_gcollect();
++    auto inUse = GC_get_heap_size() - GC_get_free_bytes();
++    Census c;
++    std::vector<void *> files;
++    state.fileEvalCache->cvisit_all([&](auto & kv) { files.push_back(*kv.second); });
++    auto fileBytes = c.walk(files);
++    std::vector<void *> shared;
++    state.sharedValues->cvisit_all([&](auto & kv) { shared.push_back(*kv.second); });
++    auto sharedBytes = c.walk(shared);
++    std::map<void *, std::vector<void *>> bySite;
++    forEachRootValue([&](void * site, Value * v) { bySite[site].push_back(v); });
++    std::vector<std::pair<size_t, void *>> sites;
++    size_t otherBytes = 0;
++    for (auto & [site, values] : bySite) {
++        auto b = c.walk(values);
++        otherBytes += b;
++        sites.emplace_back(b, site);
++    }
++    std::sort(sites.rbegin(), sites.rend());
++    std::fprintf(stderr,
++        "pnix-census: in use %zu MiB; files %zu MiB, shared %zu MiB, other roots %zu MiB, unaccounted %zd MiB\n",
++        inUse >> 20, fileBytes >> 20, sharedBytes >> 20, otherBytes >> 20,
++        ((ssize_t) inUse - (ssize_t) (fileBytes + sharedBytes + otherBytes)) >> 20);
++    for (size_t i = 0; i < sites.size() && i < 5; ++i) {
++        Dl_info info{};
++        dladdr(sites[i].second, &info);
++        std::fprintf(stderr, "pnix-census:   %zu MiB %s\n", sites[i].first >> 20, info.dli_sname ? info.dli_sname : "?");
++    }
++}
++
++#else
++
++void pnixCensus(EvalState &) {}
++
++#endif
++
++} // namespace nix
+diff --git a/src/libexpr/root-value.cc b/src/libexpr/root-value.cc
+index ef16975..fa48b9b 100644
+--- a/src/libexpr/root-value.cc
++++ b/src/libexpr/root-value.cc
+@@ -2,6 +2,7 @@
+ #include "nix/expr/eval-gc.hh"
+ #include "nix/util/sync.hh"
+ #include <dlfcn.h>
++#include <functional>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <map>
+@@ -70,6 +71,18 @@ void printRootStats()
+     }
+ }
+ 
++void forEachRootValue(const std::function<void(void * site, Value * value)> & f)
++{
++    std::vector<std::pair<void *, Value **>> roots;
++    {
++        auto sites(rootSites.lock());
++        for (auto & [slot, site] : *sites)
++            roots.emplace_back(site, (Value **) slot);
++    }
++    for (auto & [site, slot] : roots)
++        f(site, *slot);
++}
++
+ [[gnu::noinline]] RootValue::RootValue(Value * v)
+ {
+     void * site = __builtin_return_address(0);
+diff --git a/src/libflake-c/nix_api_flake.cc b/src/libflake-c/nix_api_flake.cc
+index d6ea72d..54b6ee0 100644
+--- a/src/libflake-c/nix_api_flake.cc
++++ b/src/libflake-c/nix_api_flake.cc
+@@ -447,7 +447,7 @@ nix_err nix_pnix_serve(
+             nix::pnixdeps::newRequest();
+         auto answer = nix::pnix::serve(nix::ref<nix::EvalState>(evalState->ownedState), request);
+         if (std::getenv("PNIX_ROOT_STATS"))
+-            nix::printRootStats();
++            nix::pnixCensus(*evalState->ownedState);
+         return call_nix_get_string_callback(answer, callback, user_data);
+     }
+     NIXC_CATCH_ERRS

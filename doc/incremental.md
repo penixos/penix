@@ -225,8 +225,36 @@ the last revisions it evaluated, with their sets; garbage collection between
 requests (`f2e5181ed`) bounds what that costs. Forcing a named value in a
 new revision first checks its set against the new sources, as answers are
 checked; when it holds, the thunk takes the old value instead of being
-evaluated. Kept values are functions as much as data, which is why they
-stay in memory rather than on disk; the disk keeps answers.
+evaluated.
+
+What is taken has to be safe to use in the new revision. A kept value's set
+covers what was evaluated to produce it, not the parts nobody forced: an
+unforced thunk or a function inside it closes over the old revision's
+environment, and evaluating it later would run the old code. So data is
+taken as it is (numbers, strings with their context, paths), an attribute
+set is taken as its names, each attribute a named value of its own that is
+taken or, when its record does not hold, selected from the new revision's
+real value of the set, evaluated lazily and once; a function is never taken.
+The module system's `config` is the same value as
+`nixosConfigurations.<host>.config`, so modules reading options read the
+taken values too.
+
+## Step 4, first half, measured: regions
+
+`dependencies-below-the-file.patch`. The two-host flake again, every answer
+compared with a fresh evaluation:
+
+| commit | host a | host b |
+|---|---|---|
+| host b changes a setting | reused, 0.39 s | evaluated, 1.39 s |
+| the shared module changes | evaluated | evaluated |
+| host a changes only a comment | reused, 0.35 s | reused, 0.35 s |
+| a new file at the root | reused | reused |
+
+The region that stopped holding after the first commit is exactly the
+attribute edited (`environment.etc.host` in `hosts/b.nix`); a comment
+changes no region. `PNIX_DEPS_DEBUG=1` makes the evaluator say which read
+or region no longer holds.
 
 ## The test: an oracle over history
 
@@ -235,7 +263,10 @@ against one resident evaluator, building one host's system after each
 commit and comparing with a fresh evaluation by plain `nix`: 40 identical,
 none different. Commits that did not touch what that host read were
 answered in about 0.8 s, the others evaluated in 4–8 s (a commit that bumps
-an input changes the lock file, and nothing is reused across that).
+an input changes the lock file, and nothing is reused across that). With
+regions, the same 40 commits again matched fresh evaluation, and more of
+them were reused (0.5 s instead of 3.7–4 s for commits that touched files
+the host reads only in places it does not look at).
 
 For many revisions of real flakes (this repository, public multi-host NixOS
 flakes) and generated edits to their modules (change a value, add an option

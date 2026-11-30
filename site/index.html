@@ -68,7 +68,7 @@
           <tr><th scope="row">small NixOS config, after an edit</th><td>3.7 s</td><td class="us">0.8 s</td><td class="x">4.6×</td></tr>
           <tr><th scope="row">nix-darwin with home-manager, <code>darwin-rebuild build</code> after an edit</th><td>22.3 s</td><td class="us">5.0 s</td><td class="x">4.5×</td></tr>
           <tr><th scope="row">a NixOS option, <code>nix eval --json</code>, unchanged</th><td>0.59 s</td><td class="us">0.01 s</td><td class="x">59×</td></tr>
-          <tr><th scope="row"><code>nix develop -c true</code>, unchanged</th><td>1.64 s</td><td class="us">0.49 s</td><td class="x">3.3×</td></tr>
+          <tr><th scope="row"><code>nix develop -c true</code>, unchanged</th><td>1.64 s</td><td class="us">0.32 s</td><td class="x">5.1×</td></tr>
         </tbody>
       </table>
       <p class="note">Medians of five to ten runs on an aarch64-darwin laptop, with the evaluator warm. The nix-darwin row compares against upstream Nix 2.34.9 and the others against plain <code>nix</code>.</p>
@@ -80,8 +80,8 @@
     <div class="text" data-calm>
       <p class="kicker">02 &middot; answers carry over</p>
       <h2 id="carry">A commit that touches nothing you depend on costs almost nothing.</h2>
-      <p>A new commit changes a flake's fingerprint, which would normally throw away every cached answer. pnix records each file, directory listing and piece of metadata an evaluation reads, replays those reads against the next revision, and reuses the answer when they all match.</p>
-      <p>In a flake with three NixOS hosts, building one host after a commit that only touched another host's files takes 0.45&nbsp;s instead of a full evaluation.</p>
+      <p>A new commit changes a flake's fingerprint, which would normally throw away every cached answer. In pnix every value carries what it was computed from, down to the parts of your <code>.nix</code> files evaluation looked at, so an answer depends on exactly what it used. For the next revision pnix checks just those, and reuses the answer when they hold.</p>
+      <p>A commit to one host leaves the other hosts' answers in place, a comment changes nothing, and a check that copies the whole repository no longer makes every host look changed: building a host after such a commit takes 0.3&nbsp;s instead of a full evaluation.</p>
     </div>
   </section>
 

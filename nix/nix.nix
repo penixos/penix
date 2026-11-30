@@ -17,6 +17,8 @@ let
     ./patches/reuse-unchanged-answers.patch
     ./patches/infinite-recursion-like-upstream.patch
     ./patches/dependencies-per-value.patch
+    ./patches/dependencies-below-the-file.patch
+    ./patches/keep-dev-environment.patch
   ];
 
   withoutSentry = old: {

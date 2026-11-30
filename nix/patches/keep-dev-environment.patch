@@ -1,0 +1,67 @@
+nix develop and nix print-dev-env keep the environment of a derivation
+
+The environment is a function of the derivation and get-env.sh alone, but
+computing it adds get-env.sh to the store, writes a derivation and asks
+the store to build it on every command. Its store path is now kept per
+derivation (in the user's cache directory) and used while it is still in
+the store.
+
+diff --git a/src/nix/develop.cc b/src/nix/develop.cc
+index ec190d2..bd34113 100644
+--- a/src/nix/develop.cc
++++ b/src/nix/develop.cc
+@@ -21,6 +21,9 @@
+ #include <algorithm>
+ 
+ #include "nix/util/strings.hh"
++#include "nix/util/users.hh"
++#include "nix/util/hash.hh"
++#include "nix/util/file-system.hh"
+ 
+ namespace nix {
+ 
+@@ -231,7 +234,7 @@ const static std::string getEnvSh =
+  * initial environment variables, that just writes the resulting
+  * environment to a file and exits.
+  */
+-static StorePath getDerivationEnvironment(ref<Store> store, ref<Store> evalStore, const StorePath & drvPath)
++static StorePath computeDerivationEnvironment(ref<Store> store, ref<Store> evalStore, const StorePath & drvPath)
+ {
+     auto drv = evalStore->derivationFromPath(drvPath);
+ 
+@@ -311,6 +314,35 @@ static StorePath getDerivationEnvironment(ref<Store> store, ref<Store> evalStore
+     throw Error("get-env.sh failed to produce an environment");
+ }
+ 
++/**
++ * The environment is a function of the derivation and `get-env.sh` alone,
++ * but computing it adds `get-env.sh` to the store, writes a derivation and
++ * asks the store to build it every time. pnix keeps the environment's
++ * store path per derivation, and uses it while it is still in the store.
++ */
++static StorePath getDerivationEnvironment(ref<Store> store, ref<Store> evalStore, const StorePath & drvPath)
++{
++    auto key = hashString(HashAlgorithm::SHA256, store->printStorePath(drvPath) + "\n" + getEnvSh)
++                   .to_string(HashFormat::Base16, false);
++    auto file = getCacheDir() / "pnix" / "develop-env" / key;
++    try {
++        auto path = store->parseStorePath(trim(readFile(file)));
++        if (store->isValidPath(path))
++            return path;
++    } catch (Error &) {
++    }
++    auto path = computeDerivationEnvironment(store, evalStore, drvPath);
++    try {
++        createDirs(file.parent_path());
++        auto tmp = file;
++        tmp += ".tmp";
++        writeFile(tmp, store->printStorePath(path));
++        std::filesystem::rename(tmp, file);
++    } catch (std::exception &) {
++    }
++    return path;
++}
++
+ struct Common : InstallableCommand, MixProfile
+ {
+     StringSet ignoreVars{

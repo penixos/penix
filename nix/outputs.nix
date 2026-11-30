@@ -38,10 +38,6 @@ let
 in
 pnixos
 // {
-  lib = pnixos.lib // {
-    inherit (pnixLib) sharedPkgs nixosSystem darwinSystem;
-  };
-
   darwinModules.fast = import ../darwin/fast.nix { pnixPackages = self.packages; };
 
   nixosModules = pnixos.nixosModules // {

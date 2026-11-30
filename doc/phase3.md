@@ -159,33 +159,48 @@ as the example does for a runner that reads tokens through
 `nixosModules.fast` builds systemd's unit trees with `pnix-units` (below) on
 any NixOS machine.
 
-## Any NixOS flake: `pnix.lib.nixosSystem`
+## Shared package sets, without opting in
 
-`nixpkgs.lib.nixosSystem` instantiates nixpkgs inside the module system, from
-arguments that are lazy and, with `nixpkgs.hostPlatform`, contain functions.
-Sharing that instance automatically would mean forcing those arguments early.
-Determinate's evaluator caches a thunk's failure permanently, including
-infinite recursion, so forcing an argument that refers back to the package set
-being built would break evaluations upstream accepts. It is not done.
+`nixpkgs.lib.nixosSystem` instantiates nixpkgs inside the module system
+(`nixos/modules/misc/nixpkgs.nix`), from `nixpkgs.config`, `nixpkgs.overlays`
+and the platform. Two systems that import the same nixpkgs with the same
+arguments get the same package set, so the evaluator can share it: within one
+evaluation, and across evaluations in the resident evaluator.
 
-Instead `pnix.lib.nixosSystem { nixpkgs, system, config, overlays, modules,
-specialArgs }` builds the package set itself and passes it as `nixpkgs.pkgs`.
-When `config` is plain data and `overlays` is empty, the set is shared through
-`builtins.pnixShare`, keyed by the nixpkgs source, the system and the config.
-Modules that set `nixpkgs.config` fail NixOS's own assertion instead of being
-ignored. The toplevel `.drv` is identical to the same configuration through
-`nixpkgs.lib.nixosSystem`. (`readOnlyPkgs` would change the NixOS manual's
-option list and therefore every derivation above it, so the generic helper does
-not use it; PnixOS, which has no manual, does.)
+`nixosModules.fast` (`nixos/share-pkgs.nix`) and `darwinModules.fast`
+(`darwin/share-pkgs.nix`, for nix-darwin's equivalent module) do that. They
+offer the module system the same `import nixpkgs { … }` call, at a priority
+just above the module's own, through `builtins.pnixShare`, keyed by the
+nixpkgs source, the platform's name, `nixpkgs.config` and the overlays'
+names. They do it only when the platform is set by name
+(`nixpkgs.hostPlatform = "x86_64-linux"`), `nixpkgs.pkgs` and the legacy
+platform options are unset; then every assertion in the module holds either
+way. On nix-darwin, `nixpkgs.constructedByUs` stays true, so the system still
+records the nixpkgs revision. The system is the same `.drv` with sharing on
+and off (`pnixos.sharePackageSet = false`).
+
+Computing the key evaluates `nixpkgs.config`, which may refer back to `pkgs`
+(`permittedInsecurePackages = [ pkgs.foo.name ]`) and so recurse into the
+package set being built. A key that fails to evaluate means no sharing:
+`builtins.pnixShare` then returns the value unshared. That is only sound
+because of `infinite-recursion-like-upstream.patch`. Determinate's evaluator
+stored every failure in the thunk for good, infinite recursion included, so
+a recursion met while computing the key would have failed the real
+evaluation later; and two fibers waiting on each other's values waited
+forever instead of reporting recursion. With the patch a thunk whose
+evaluation failed for a reason that depends on its context (infinite
+recursion, running out of stack, interruption) is restored, as upstream Nix
+does, and a wait that would close a cycle of waits is reported as infinite
+recursion.
 
 A small standard configuration (OpenSSH, documentation off), `nix eval --raw
 …toplevel.drvPath` after an edit:
 
 | | time |
 |---|---|
-| plain `nix` | 3.7 s |
-| pnix `nix`, `nixpkgs.lib.nixosSystem` | 1.8 s |
-| pnix `nix`, `pnix.lib.nixosSystem` | 0.8 s |
+| `nix` without pnix's front end | 2.2 s |
+| pnix `nix`, `nixpkgs.lib.nixosSystem` | 1.7 s |
+| pnix `nix`, `nixpkgs.lib.nixosSystem` with `nixosModules.fast` | 0.8 s |
 
 Overlays share too when they come from flake inputs the evaluator shares.
 `builtins.pnixIdentity f` (patch `pnix-identity-primop.patch`) names `f`
@@ -193,14 +208,7 @@ when it is `overlays.<name>` of such an input (the input's sharing key, which
 is its locked identity, plus the overlay's name) and returns `null` otherwise.
 Those overlays live inside shared values, so their closures are never freed
 and an address is never reused; overlays written in the configuring flake get
-no name, are not shared, and are not kept alive. With one overlay, a small
-configuration after an edit (identical `.drv` in every case):
-
-| | plain `nix` | pnix `nix` |
-|---|---|---|
-| `nixpkgs.lib.nixosSystem` with `nixpkgs.overlays` | 2.86 s | 1.44 s |
-| `pnix.lib.nixosSystem`, overlay from an input | 2.72 s | 0.75 s |
-| `pnix.lib.nixosSystem`, overlay written inline | 2.81 s | 1.74 s |
+no name, and a package set that uses one is not shared.
 
 Inputs must be locked for any of this: a flake input that cannot be locked (a
 dirty `git+file` input) makes the evaluator decline, and plain `nix` runs.
@@ -215,18 +223,14 @@ else the front end hands to the real `nix`. On a nix-darwin configuration with
 home-manager, a full evaluation took 9.9 s on one core and 6.2 s on ten.
 `eval-cores = 1` restores the old behaviour.
 
-## nix-darwin: `pnix.lib.darwinSystem`
+## nix-darwin
 
-`pnix.lib.darwinSystem { nix-darwin, nixpkgs, system, config, overlays,
-modules, specialArgs }` is to nix-darwin's `darwinSystem` what
-`pnix.lib.nixosSystem` is to NixOS: it passes a shared package set as
-`nixpkgs.pkgs`. A module that sets `nixpkgs.config` fails nix-darwin's own
-assertion; move that config into `config` (and clear the module's value with
-`mkForce { }` when it is the same). On a nix-darwin configuration with
-home-manager the system `.drv` is unchanged, and evaluation after an edit
-takes 3.2 s instead of 4.0 s through pnix's `nix`. Of what remains, a profile
-puts 44% in home-manager's module evaluation, 26% in nix-darwin's and 7% in
-the option documentation; module evaluation is per-edit work.
+`darwinModules.fast` shares the package set as on NixOS (above). On a
+nix-darwin configuration with home-manager, evaluation after an edit took 3.2 s
+instead of 4.0 s through pnix's `nix` when the set was shared. Of what
+remains, a profile puts 44% in home-manager's module evaluation, 26% in
+nix-darwin's and 7% in the option documentation; module evaluation is
+per-edit work.
 
 ## Tiny builds: the cost is the binary cache, not the daemon
 

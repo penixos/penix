@@ -13,6 +13,7 @@ in
   imports = [
     ../pnixos/modules/units.nix
     ./etc.nix
+    ./share-pkgs.nix
   ];
 
   options.pnixos.skipUnchangedUserSwitch = lib.mkOption {

@@ -14,7 +14,7 @@ index ad22f54..645578a 100644
      , repair(NoRepair)
      , storeFS(makeMountedSourceAccessor({
 diff --git a/src/libexpr/include/nix/expr/eval.hh b/src/libexpr/include/nix/expr/eval.hh
-index d2dd92d..37767a2 100644
+index d2dd92d..556ec78 100644
 --- a/src/libexpr/include/nix/expr/eval.hh
 +++ b/src/libexpr/include/nix/expr/eval.hh
 @@ -383,6 +383,13 @@ public:
@@ -32,21 +32,34 @@ index d2dd92d..37767a2 100644
      PosTable positions;
  
 diff --git a/src/libexpr/primops.cc b/src/libexpr/primops.cc
-index 4b8cc5e..4e4d4cc 100644
+index 4b8cc5e..ae628b6 100644
 --- a/src/libexpr/primops.cc
 +++ b/src/libexpr/primops.cc
-@@ -1278,6 +1278,41 @@ static RegisterPrimOp primop_getEnv({
+@@ -1278,6 +1278,55 @@ static RegisterPrimOp primop_getEnv({
  });
  
  /* Evaluate the first argument, then return the second argument. */
 +static void prim_pnixShare(EvalState & state, const PosIdx pos, Value ** args, Value & v)
 +{
-+    NixStringContext context;
-+    std::string key(state.forceString(
-+        *args[0], context, pos, "while evaluating the first argument passed to builtins.pnixShare"));
++    std::optional<std::string> key;
++    try {
++        NixStringContext context;
++        key = state.forceString(
++            *args[0], context, pos, "while evaluating the first argument passed to builtins.pnixShare");
++    } catch (EvalError &) {
++    }
++    if (!key) {
++        /* No key, nothing to share with: the value is the caller's own.
++           It is forced outside the handler, since forcing may wait on
++           another thread, which cannot happen while an exception is
++           being handled. */
++        state.forceValue(*args[1], pos);
++        v = *args[1];
++        return;
++    }
 +    Value * shared = nullptr;
 +    state.sharedValues->try_emplace_and_cvisit(
-+        key,
++        *key,
 +        RootValue(nullptr),
 +        [&](auto & i) {
 +            *i.second = args[1];
@@ -66,7 +79,8 @@ index 4b8cc5e..4e4d4cc 100644
 +      evaluated once; later calls with the key get that result and their own
 +      *value* is never evaluated.
 +
-+      *key* must determine *value* completely. Within one `nix` invocation
++      *key* must determine *value* completely. When evaluating *key*
++      fails, *value* is returned unshared. Within one `nix` invocation
 +      this shares identical computations, such as a package set used by
 +      several NixOS configurations; a resident evaluator (`pnix-evald`)
 +      keeps the shared values across evaluations.

@@ -66,7 +66,7 @@
         <thead><tr><th scope="col">after an edit</th><th scope="col">nix</th><th scope="col">pnix</th></tr></thead>
         <tbody>
           <tr><th scope="row">PnixOS system, <code>nix build --dry-run</code></th><td>5.17 s</td><td class="us">1.78 s</td></tr>
-          <tr><th scope="row">small NixOS config, <code>pnix.lib.nixosSystem</code></th><td>3.7 s</td><td class="us">0.8 s</td></tr>
+          <tr><th scope="row">small NixOS config, <code>nixosModules.fast</code></th><td>3.7 s</td><td class="us">0.8 s</td></tr>
           <tr><th scope="row">nix-darwin with home-manager, <code>darwin-rebuild</code></th><td>22.3 s</td><td class="us">7.5 s</td></tr>
         </tbody>
       </table>

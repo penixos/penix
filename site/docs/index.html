@@ -77,19 +77,20 @@ nix build .#your-package</code></pre>
       system = "x86_64-linux";
       modules = [
         ./configuration.nix
+        pnix.nixosModules.fast
         { nix.package = pnix.packages.x86_64-linux.pnix; }
       ];
     };
   };
 }</code></pre>
-      <p>This makes pnix the system's Nix, daemon included. To let the evaluator also keep your package set between rebuilds, build the system with <a href="#package-sets"><code>pnix.lib.nixosSystem</code></a> instead.</p>
+      <p>This makes pnix the system's Nix, daemon included. <code>nixosModules.fast</code> lets the evaluator keep your package set between rebuilds (see <a href="#package-sets">Shared package sets</a>) and builds systemd's unit trees in one process.</p>
 
       <h3>On nix-darwin</h3>
 <pre><code>modules = [
   { nix.package = pnix.packages.aarch64-darwin.pnix; }
   pnix.darwinModules.fast
 ];</code></pre>
-      <p><code>darwinModules.fast</code> skips work activation would repeat for nothing; see <a href="#switches">Faster switches</a>. <code>pnix.lib.darwinSystem</code> shares the package set the way <code>pnix.lib.nixosSystem</code> does on NixOS.</p>
+      <p><code>darwinModules.fast</code> shares the package set as on NixOS and skips work activation would repeat for nothing; see <a href="#switches">Faster switches</a>.</p>
 
       <h3>Turning it off</h3>
       <p>With <code>PNIX_EVALD=0</code> in the environment, pnix's <code>nix</code> runs the real <code>nix</code> for every command. It also steps aside by itself when <code>NIX_CONFIG</code> sets anything other than build settings.</p>
@@ -111,7 +112,7 @@ nix build .#your-package</code></pre>
       <h3>What the evaluator keeps</h3>
       <ul>
         <li><strong>Unchanged flake inputs.</strong> Each input is keyed by its locked attributes and the keys of its own inputs, which determine its outputs in pure evaluation, so it is evaluated once. The root, overridden, relative and build-time inputs are never shared.</li>
-        <li><strong>Package sets</strong> built by <a href="#package-sets"><code>pnix.lib.nixosSystem</code></a> and its siblings from configuration that is plain data.</li>
+        <li><strong>Package sets</strong> of systems built with <a href="#package-sets"><code>nixosModules.fast</code> or <code>darwinModules.fast</code></a>.</li>
         <li><strong>Answers about an unchanged flake</strong>, keyed by the locked flake's fingerprint, the same key Nix's evaluation cache uses.</li>
         <li><strong>Answers across revisions.</strong> While it evaluates, the evaluator records every read it makes from local sources (each file's content hash, each <code>lstat</code>, directory listing and symlink target) and any use of a source's whole store path or its metadata. For a new revision it replays those reads against the new tree and reuses the answer when they all match.</li>
       </ul>
@@ -132,26 +133,27 @@ nix build .#your-package</code></pre>
 
     <section aria-labelledby="package-sets">
       <h2 id="package-sets">Shared package sets</h2>
-      <p><code>nixpkgs.lib.nixosSystem</code> instantiates nixpkgs inside the module system, which no sharing of flake inputs can reach. <code>pnix.lib.nixosSystem</code> builds the package set itself and passes it in as <code>nixpkgs.pkgs</code>. When <code>config</code> is plain data and every overlay comes from a flake input the evaluator shares, that set is kept between evaluations, keyed by the nixpkgs source, the system, the config and the overlays. The system's toplevel <code>.drv</code> is identical to the same configuration built with <code>nixpkgs.lib.nixosSystem</code>.</p>
-<pre><code>nixosConfigurations.machine = pnix.lib.nixosSystem {
-  inherit nixpkgs;
-  system = "x86_64-linux";
-  config.allowUnfreePackages = [ "steam" ];
-  modules = [ ./configuration.nix ];
+      <p><code>nixpkgs.lib.nixosSystem</code> instantiates nixpkgs inside the module system, from <code>nixpkgs.config</code>, <code>nixpkgs.overlays</code> and the platform. Systems that import the same nixpkgs with the same arguments get the same package set, so with <code>nixosModules.fast</code> (or <code>darwinModules.fast</code> on nix-darwin) the evaluator shares it: within one evaluation and between evaluations. The system's toplevel <code>.drv</code> is the same with sharing on and off.</p>
+<pre><code>nixosConfigurations.machine = nixpkgs.lib.nixosSystem {
+  modules = [
+    pnix.nixosModules.fast
+    {
+      nixpkgs.hostPlatform = "x86_64-linux";
+      nixpkgs.config.allowUnfreePackages = [ "steam" ];
+    }
+    ./configuration.nix
+  ];
 };</code></pre>
-      <p>It takes <code>nixpkgs</code> (pnix's pinned nixpkgs when left out), <code>system</code>, <code>config</code>, <code>overlays</code>, <code>modules</code> and <code>specialArgs</code>. Keep <code>config</code> to data, for example an allow-list of unfree packages rather than a predicate function. A module that sets <code>nixpkgs.config</code> fails NixOS's own assertion instead of being ignored, so move that configuration into <code>config</code>.</p>
-      <p>Overlays share when they are <code>overlays.&lt;name&gt;</code> of a flake input the evaluator shares. An overlay written inline in your own flake has no stable name, so a set that uses one is rebuilt for each evaluation.</p>
+      <p>The set is shared when the platform is set by name, as above, <code>nixpkgs.config</code> is plain data (an allow-list of unfree packages rather than a predicate function) and every overlay is <code>overlays.&lt;name&gt;</code> of a flake input the evaluator shares. Otherwise the system is evaluated as usual. <code>pnixos.sharePackageSet = false</code> turns sharing off.</p>
       <ul>
-        <li><code>pnix.lib.darwinSystem</code> takes the same arguments plus <code>nix-darwin</code> and does the same for nix-darwin's <code>darwinSystem</code>. Clear a module's <code>nixpkgs.config</code> with <code>lib.mkForce { }</code> once it has moved into <code>config</code>.</li>
-        <li><code>pnix.lib.sharedPkgs { nixpkgs, system, config, overlays }</code> returns the shared package set on its own.</li>
-        <li><code>builtins.pnixShare KEY VALUE</code>, which these build on, evaluates <code>VALUE</code> once per <code>KEY</code> for the lifetime of the evaluator. Plain Nix doesn't have it; the library falls back to evaluating normally.</li>
+        <li><code>builtins.pnixShare KEY VALUE</code>, which this builds on, evaluates <code>VALUE</code> once per <code>KEY</code> for the lifetime of the evaluator, and returns <code>VALUE</code> unshared when <code>KEY</code> fails to evaluate. Plain Nix doesn't have it; the modules then do nothing.</li>
       </ul>
       <table>
         <caption>A small NixOS configuration, <code>nix eval --raw &hellip;toplevel.drvPath</code> after an edit.</caption>
         <tbody>
-          <tr><th scope="row">plain <code>nix</code></th><td>3.7 s</td></tr>
-          <tr><th scope="row">pnix's <code>nix</code>, <code>nixpkgs.lib.nixosSystem</code></th><td>1.8 s</td></tr>
-          <tr><th scope="row">pnix's <code>nix</code>, <code>pnix.lib.nixosSystem</code></th><td class="us">0.8 s</td></tr>
+          <tr><th scope="row"><code>nix</code> without pnix's front end</th><td>2.2 s</td></tr>
+          <tr><th scope="row">pnix's <code>nix</code>, <code>nixpkgs.lib.nixosSystem</code></th><td>1.7 s</td></tr>
+          <tr><th scope="row">pnix's <code>nix</code>, with <code>nixosModules.fast</code></th><td class="us">0.8 s</td></tr>
         </tbody>
       </table>
     </section>

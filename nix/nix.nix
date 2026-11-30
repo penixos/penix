@@ -15,6 +15,7 @@ let
     ./patches/pnix-identity-primop.patch
     ./patches/parallel-eval-by-default.patch
     ./patches/reuse-unchanged-answers.patch
+    ./patches/infinite-recursion-like-upstream.patch
   ];
 
   withoutSentry = old: {

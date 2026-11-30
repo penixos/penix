@@ -29,68 +29,10 @@ let
     else
       pkgs;
 
-  nixosSystem =
-    {
-      nixpkgs ? self.nixpkgs,
-      system,
-      modules,
-      config ? { },
-      overlays ? [ ],
-      specialArgs ? { },
-    }:
-    nixpkgs.lib.nixosSystem {
-      inherit specialArgs;
-      modules = [
-        {
-          nixpkgs.pkgs = sharedPkgs {
-            inherit
-              nixpkgs
-              system
-              config
-              overlays
-              ;
-          };
-        }
-      ]
-      ++ modules;
-    };
-
-  darwinSystem =
-    {
-      nix-darwin,
-      nixpkgs ? self.nixpkgs,
-      system,
-      modules,
-      config ? { },
-      overlays ? [ ],
-      specialArgs ? { },
-    }:
-    nix-darwin.lib.darwinSystem {
-      inherit specialArgs;
-      modules = [
-        {
-          nixpkgs.pkgs = sharedPkgs {
-            inherit
-              nixpkgs
-              system
-              config
-              overlays
-              ;
-          };
-        }
-      ]
-      ++ modules;
-    };
-
   self = {
-    inherit
-      nixpkgs
-      sharedPkgs
-      nixosSystem
-      darwinSystem
-      ;
+    inherit nixpkgs sharedPkgs;
   };
 in
 {
-  inherit sharedPkgs nixosSystem darwinSystem;
+  inherit sharedPkgs;
 }

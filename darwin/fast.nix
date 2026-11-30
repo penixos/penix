@@ -4,6 +4,8 @@ let
   plistEqual = lib.getExe pnixPackages.${pkgs.stdenv.hostPlatform.system}.pnix-darwin;
 in
 {
+  imports = [ ./share-pkgs.nix ];
+
   system.activationScripts.preActivation.text = lib.mkBefore ''
     declare -A __pnix_user_attr=()
     __pnix_reload_users() {

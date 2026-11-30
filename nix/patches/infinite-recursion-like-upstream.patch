@@ -1,0 +1,221 @@
+Make infinite recursion behave as in upstream Nix under parallel evaluation:
+
+- A thunk whose evaluation failed for a reason that depends on its context
+  (infinite recursion, running out of stack, interruption) is restored
+  instead of storing the failure in it for good; threads waiting on it
+  force it again.
+- A wait that would close a cycle of fibers waiting on each other's values
+  is reported as infinite recursion instead of waiting forever.
+
+diff --git a/src/libexpr/include/nix/expr/eval-inline.hh b/src/libexpr/include/nix/expr/eval-inline.hh
+index 11320e2..493ef78 100644
+--- a/src/libexpr/include/nix/expr/eval-inline.hh
++++ b/src/libexpr/include/nix/expr/eval-inline.hh
+@@ -3,6 +3,7 @@
+ 
+ #include "nix/expr/print.hh"
+ #include "nix/expr/eval.hh"
++#include "nix/util/signals.hh"
+ #include "nix/expr/eval-error.hh"
+ #include "nix/expr/eval-settings.hh"
+ #include <exception>
+@@ -123,10 +124,10 @@ void ValueStorage<ptrSize, std::enable_if_t<detail::useBitPackedValueStorage<ptr
+     auto pd = static_cast<PrimaryDiscriminator>(p0_ & discriminatorMask);
+ 
+     if (pd == pdThunk) {
++        // The value we get here is only valid if we can set the
++        // thunk to pending.
++        auto p1_ = p1;
+         try {
+-            // The value we get here is only valid if we can set the
+-            // thunk to pending.
+-            auto p1_ = p1;
+ 
+             // Atomically set the thunk to "pending".
+             if (!p0.compare_exchange_strong(
+@@ -163,7 +164,19 @@ void ValueStorage<ptrSize, std::enable_if_t<detail::useBitPackedValueStorage<ptr
+                rethrowing it, which is expensive to do for every
+                thunk that an error propagates through. */
+             state.fixupBlackHolePos(e, pos);
+-            setStorage(new Value::Failed{.ex = std::current_exception()});
++            /* Whether forcing a thunk recurses depends on what else
++               is being forced at the time, not on the thunk, so the
++               thunk is restored, as upstream Nix does, rather than
++               failing for good. The same holds for running out of
++               stack and for interruption. Threads waiting on it
++               force it again. */
++            finish(p0_, p1_);
++            throw;
++        } catch (StackOverflowError &) {
++            finish(p0_, p1_);
++            throw;
++        } catch (Interrupted &) {
++            finish(p0_, p1_);
+             throw;
+         } catch (...) {
+             setStorage(new Value::Failed{.ex = std::current_exception()});
+@@ -175,6 +188,11 @@ void ValueStorage<ptrSize, std::enable_if_t<detail::useBitPackedValueStorage<ptr
+         p0_ = waitOnThunk(state, p0_);
+ 
+ done:
++    pd = static_cast<PrimaryDiscriminator>(p0_ & discriminatorMask);
++    if (pd == pdThunk || pd == pdPending || pd == pdAwaited)
++        /* The thunk we waited on was restored after a failure that
++           depended on its context; force it again. */
++        return force(state, pos);
+     if (InternalType(p0_ & 0xff) == tFailed)
+         std::rethrow_exception((std::bit_cast<Failed *>(p1))->ex);
+ }
+diff --git a/src/libexpr/include/nix/expr/value.hh b/src/libexpr/include/nix/expr/value.hh
+index aadb05f..42dc245 100644
+--- a/src/libexpr/include/nix/expr/value.hh
++++ b/src/libexpr/include/nix/expr/value.hh
+@@ -965,6 +965,15 @@ private:
+      */
+     PackedPointer waitOnThunk(EvalState & state, PackedPointer p0);
+ 
++    /**
++     * Note that the current fiber or thread waits on this value, owned by
++     * `owner`, unless that wait would close a cycle of waits; returns
++     * whether it was noted.
++     */
++    bool registerWait(uint32_t owner);
++
++    void unregisterWait();
++
+     /**
+      * Wake up any threads that are waiting on this value.
+      */
+diff --git a/src/libexpr/parallel-eval.cc b/src/libexpr/parallel-eval.cc
+index 6551698..1563c4c 100644
+--- a/src/libexpr/parallel-eval.cc
++++ b/src/libexpr/parallel-eval.cc
+@@ -1,5 +1,6 @@
+ #include "nix/expr/eval.hh"
+ #include "nix/expr/parallel-eval.hh"
++#include "nix/util/finally.hh"
+ #include "nix/store/globals.hh"
+ #include "nix/expr/primops.hh"
+ #include "nix/util/current-process.hh"
+@@ -885,6 +886,58 @@ suspendFiber(WaiterDomain & domain, std::unique_lock<std::mutex> & lk, detail::V
+     assert(!lk.owns_lock());
+ }
+ 
++namespace {
++
++/**
++ * Which value each waiting fiber or thread (by its `myEvalThreadId`)
++ * waits on, so that a wait that would close a cycle (this fiber waits on
++ * a value whose owner waits, directly or through others, on a value this
++ * fiber is evaluating) is reported as infinite recursion, as sequential
++ * evaluation reports it, instead of waiting forever.
++ */
++struct WaitGraph
++{
++    std::mutex mutex;
++    std::unordered_map<uint32_t, const ValueStorage<sizeof(void *)> *> waitingOn;
++};
++
++WaitGraph & waitGraph()
++{
++    static WaitGraph graph;
++    return graph;
++}
++
++} // namespace
++
++template<>
++bool ValueStorage<sizeof(void *)>::registerWait(uint32_t owner)
++{
++    auto & graph = waitGraph();
++    std::lock_guard lock(graph.mutex);
++    for (size_t steps = 0; steps <= graph.waitingOn.size(); ++steps) {
++        if (owner == myEvalThreadId)
++            return false;
++        auto i = graph.waitingOn.find(owner);
++        if (i == graph.waitingOn.end())
++            break;
++        auto p0_ = i->second->p0.load(std::memory_order_acquire);
++        auto pd = static_cast<PrimaryDiscriminator>(p0_ & discriminatorMask);
++        if (pd != pdPending && pd != pdAwaited)
++            break;
++        owner = p0_ >> discriminatorBits;
++    }
++    graph.waitingOn[myEvalThreadId] = this;
++    return true;
++}
++
++template<>
++void ValueStorage<sizeof(void *)>::unregisterWait()
++{
++    auto & graph = waitGraph();
++    std::lock_guard lock(graph.mutex);
++    graph.waitingOn.erase(myEvalThreadId);
++}
++
+ template<>
+ ValueStorage<sizeof(void *)>::PackedPointer
+ ValueStorage<sizeof(void *)>::waitOnThunk(EvalState & state, PackedPointer expectedP0)
+@@ -904,10 +957,8 @@ ValueStorage<sizeof(void *)>::waitOnThunk(EvalState & state, PackedPointer expec
+ 
+         /* If the value has been finalized in the meantime (i.e. is no
+            longer pending), we're done. */
+-        if (pd != pdAwaited) {
+-            assert(pd != pdThunk && pd != pdPending);
++        if (pd != pdAwaited)
+             return p0_;
+-        }
+     } else {
+         /* Mark this value as being waited on. */
+         PackedPointer p0_ = expectedP0;
+@@ -919,20 +970,19 @@ ValueStorage<sizeof(void *)>::waitOnThunk(EvalState & state, PackedPointer expec
+             /* If the value has been finalized in the meantime (i.e. is
+                no longer pending), we're done. */
+             auto pd = static_cast<PrimaryDiscriminator>(p0_ & discriminatorMask);
+-            if (pd != pdAwaited) {
+-                assert(pd != pdThunk && pd != pdPending);
++            if (pd != pdAwaited)
+                 return p0_;
+-            }
+             /* The value was already in the "waited on" state, so we're
+                not the only thread waiting on it. */
+         }
+     }
+ 
+     /* Wait for another thread to finish this value. */
+-    if (threadId == myEvalThreadId)
++    if (threadId == myEvalThreadId || !registerWait(threadId))
+         state.error<InfiniteRecursionError>("infinite recursion encountered")
+             .atPos(((Value &) *this).determinePos(noPos))
+             .debugThrow();
++    Finally unregister([&]() { unregisterWait(); });
+ 
+     state.nrThunksAwaitedSlow++;
+     state.currentlyWaiting++;
+@@ -962,13 +1012,14 @@ ValueStorage<sizeof(void *)>::waitOnThunk(EvalState & state, PackedPointer expec
+             throw Interrupted("interrupted by the user");
+         checkInterrupt();
+ 
+-        auto p0_ = p0.load(std::memory_order_acquire);
+-        auto pd = static_cast<PrimaryDiscriminator>(p0_ & discriminatorMask);
+         /* Unlike the condition variable path below, fiber wakeups
+            cannot be spurious: the wait list is keyed on the exact
+            value and we're only woken after it has been finished (or on
+-           shutdown/interrupt, handled above). */
+-        assert(pd != pdThunk && pd != pdPending && pd != pdAwaited);
++           shutdown/interrupt, handled above). Finished includes
++           restored to a thunk after a failure that depended on its
++           context, which another thread may already be forcing again;
++           the caller forces it again in that case. */
++        auto p0_ = p0.load(std::memory_order_acquire);
+         auto now2 = std::chrono::steady_clock::now();
+         state.microsecondsWaiting += std::chrono::duration_cast<std::chrono::microseconds>(now2 - now1).count();
+         state.currentlyWaiting--;
+@@ -980,7 +1031,6 @@ ValueStorage<sizeof(void *)>::waitOnThunk(EvalState & state, PackedPointer expec
+         auto p0_ = p0.load(std::memory_order_acquire);
+         auto pd = static_cast<PrimaryDiscriminator>(p0_ & discriminatorMask);
+         if (pd != pdAwaited) {
+-            assert(pd != pdThunk && pd != pdPending);
+             auto now2 = std::chrono::steady_clock::now();
+             state.microsecondsWaiting += std::chrono::duration_cast<std::chrono::microseconds>(now2 - now1).count();
+             state.currentlyWaiting--;

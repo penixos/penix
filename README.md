@@ -41,12 +41,13 @@ nix run .#cache-push -- DIR      sign pnix's packages into a static binary cache
 nix flake check                  build, test, lint and format checks
 ```
 
-Any NixOS flake: `pnix.lib.nixosSystem { nixpkgs; system; config; modules; }`
-gives the same system as `nixpkgs.lib.nixosSystem` and lets the evaluator reuse
-its package set when `config` is plain data.
+`nixosModules.fast` (and `darwinModules.fast` for nix-darwin) shares a
+system's package set with every other system that imports the same nixpkgs
+with the same platform, `nixpkgs.config` and named overlays, in one
+evaluation or across evaluations in the resident evaluator; it also builds
+systemd unit trees in one process. The system is the same as without it.
 
-`nixosModules.evaluator` keeps warm evaluators for services and CI jobs, and
-`nixosModules.fast` builds systemd unit trees in one process.
+`nixosModules.evaluator` keeps warm evaluators for services and CI jobs.
 
 PnixOS: `lib.pnixos.nixosSystem { system; modules; }`, with the modules
 `nixosModules.pnixos` (all of the below), `pnixos-slim`, `pnixos-fast`,

@@ -18,7 +18,7 @@ cd "$work/flake"
 # Two inputs that are not local, as tarballs: a pin bump moves one of them.
 release() {
   mkdir -p "$work/releases/$1-$2"
-  printf '{ outputs = _: { value = "%s"; }; }\n' "$1-$2" > "$work/releases/$1-$2/flake.nix"
+  printf '{ outputs = _: { value = "%s"; file = derivation { name = "%s"; system = "x86_64-linux"; builder = "/bin/sh"; args = [ "-c" "echo > $out" ]; }; }; }\n' "$1-$2" "$1-$2" > "$work/releases/$1-$2/flake.nix"
   tar -C "$work/releases" -czf "$work/releases/$1-$2.tar.gz" "$1-$2"
 }
 for version in 1 2 3; do release a "$version"; release b "$version"; done
@@ -54,7 +54,7 @@ cat > flake.nix <<EOF
 }
 EOF
 printf '{ environment.etc."pnix-copy".source = ./copied.txt; }\n' > modules/copy.nix
-printf '{ a, b, ... }: { environment.variables.PNIX_A = a.value; environment.etc."pnix-b".text = b.value; }\n' > modules/inputs.nix
+printf '{ a, b, ... }: { environment.variables.PNIX_A = a.value; environment.etc."pnix-b".text = b.value; environment.etc."pnix-a".source = a.file; }\n' > modules/inputs.nix
 echo 0 > modules/copied.txt
 printf '{ imports = [ ./a.nix ]; }\n' > modules/edit.nix
 printf '{ environment.variables.PNIX_EDIT = "0"; }\n' > modules/a.nix
@@ -69,6 +69,7 @@ questions=(
   "$config.environment.variables"
   "$config.environment.variables.PNIX_A"
   "$config.environment.etc.\"pnix-b\".text"
+  "$config.environment.etc.\"pnix-a\".source.outPath"
   "$config.system.build.etc.drvPath"
   "$config.system.build.toplevel.drvPath"
 )

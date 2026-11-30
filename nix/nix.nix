@@ -19,6 +19,7 @@ let
     ./patches/dependencies-per-value.patch
     ./patches/dependencies-below-the-file.patch
     ./patches/keep-dev-environment.patch
+    ./patches/values-across-revisions.patch
   ];
 
   withoutSentry = old: {

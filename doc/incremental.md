@@ -256,6 +256,65 @@ attribute edited (`environment.etc.host` in `hosts/b.nix`); a comment
 changes no region. `PNIX_DEPS_DEBUG=1` makes the evaluator say which read
 or region no longer holds.
 
+## Step 4, second half, measured: values across revisions
+
+`values-across-revisions.patch`. Names are attribute paths from a flake's
+outputs: an attribute set gets a name, and so does every attribute in it,
+by the address of its value in the set, so a value is named however it is
+reached (`config.x.y` in a module, `mapAttrs` in the module system). The
+outputs are named by the checkout, not the revision. Forcing a named value
+in a new revision takes its kept value when its set holds; the set's events
+name an earlier revision's sources, so they are checked against the source
+mounted now for the same checkout.
+
+Two more things made it pay. The evaluator cleared Nix's whole file cache
+on every request, so every NixOS module of nixpkgs was imported and
+evaluated again; it now keeps the values of files in the store other than
+local sources, which cannot change. And when an attribute of a taken set no
+longer holds, the set's real value is named too, so what it evaluates can
+take kept values of its own.
+
+One host of the two-host flake, a setting changed before each build, every
+answer compared with a fresh evaluation (all identical):
+
+| | evaluation after the edit |
+|---|---|
+| before | 1.0–1.1 s |
+| keeping the values of files that cannot change | 0.63–0.66 s |
+| and values across revisions | 0.40–0.49 s |
+
+The replay over history found two ways it was wrong at first, both fixed
+before it was turned on:
+
+- A record only depends on local sources; the remote inputs it used are
+  part of its world but not of its set. A commit that bumped a remote input
+  in the lock file reused values computed with the old one. The outputs are
+  now named by the checkout and by the locked versions of every input that
+  is not local, so nothing is taken across a change to the lock, and what
+  was kept under the old lock is dropped.
+- Events named the store path of the revision they were recorded in, and
+  were checked against the source mounted now for the same checkout. The
+  key that matched them still included the revision, so every event
+  matched its own revision and held. Events now name the checkout itself:
+  an unchanged read or region is the same event in every revision. That
+  also stopped dependency sets from growing with history (kept values
+  carried their revision's events into the next one), which had made
+  evaluation slower with every request, to over a minute after 40.
+
+Names are by address (an attribute set's storage, an attribute's value), so
+the named sets of a request are rooted until the next request, when the
+names are dropped: an address cannot be freed and reused while it carries a
+name. Kept values are copied onto the collected heap and rooted.
+
+What is still evaluated after an edit is what changed, what depends on it,
+and the module system's skeleton: about 12,000 named values per request are
+functions (option declarations, types, `apply`), which are never taken
+because a function closes over the revision it was created in.
+
+Replaying the 40 commits with values kept across revisions: every answer
+matched a fresh evaluation, and evaluation took 1.5–3.6 s per commit with no
+growth over the replay (1.7–8 s without values kept).
+
 ## The test: an oracle over history
 
 The last 40 commits of a private multi-host NixOS flake, replayed in order

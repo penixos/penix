@@ -14,6 +14,13 @@ local sources depend on their files as read, by content, as every local
 file did before regions. An edit to such an input invalidates the
 answers that read the edited file.
 
+With nixpkgs depending on its files as read, a kept value's set holds
+thousands of file events, as union nodes, and many kept values share
+them. Checking each kept value flattened its whole set: the second
+request of a small NixOS system with values kept took more than 120 s.
+A set is now checked by walking its unions, each set at most once per
+request, stopping at the first event that does not hold.
+
 diff --git a/src/libexpr/eval.cc b/src/libexpr/eval.cc
 index 52db096..0deddc6 100644
 --- a/src/libexpr/eval.cc
@@ -72,6 +79,36 @@ index c461a2f..f1f6992 100644
       */
      std::optional<std::pair<std::string, std::string>> pnixLocalFile(const SourcePath & path);
  
+diff --git a/src/libexpr/include/nix/expr/pnix-deps.hh b/src/libexpr/include/nix/expr/pnix-deps.hh
+index e225c16..62b05d8 100644
+--- a/src/libexpr/include/nix/expr/pnix-deps.hh
++++ b/src/libexpr/include/nix/expr/pnix-deps.hh
+@@ -9,6 +9,7 @@
+  */
+ 
+ #include <cstdint>
++#include <functional>
+ #include <string>
+ #include <string_view>
+ #include <vector>
+@@ -82,6 +83,17 @@ Expr * findNode(const SymbolTable & symbols, Expr * root, std::string_view path)
+ /** A set's events, with their ids. */
+ std::vector<std::pair<uint32_t, std::string>> eventsWithIds(Set s);
+ 
++/**
++ * Whether every event of `s` holds, by `eventHolds`. Sets `known` says
++ * hold are not looked into again, and every set found to hold is passed
++ * to `learned`. Stops at the first event that does not hold.
++ */
++bool allHold(
++    Set s,
++    const std::function<bool(Set)> & known,
++    const std::function<void(Set)> & learned,
++    const std::function<bool(uint32_t id, const std::string & key)> & eventHolds);
++
+ /**
+  * Values across revisions. While set (a resident evaluator), the values of
+  * named attributes (paths from a flake's outputs) are kept with their
 diff --git a/src/libexpr/paths.cc b/src/libexpr/paths.cc
 index 3dd6d13..05a3cca 100644
 --- a/src/libexpr/paths.cc
@@ -93,6 +130,140 @@ index 3dd6d13..05a3cca 100644
          pnixLog = log;
          storeFS->mount(
              CanonPath(store->printStorePath(storePath)), make_ref<PnixRecordingAccessor>(accessor, pnixLog));
+diff --git a/src/libexpr/pnix-deps.cc b/src/libexpr/pnix-deps.cc
+index b23f270..2d8af72 100644
+--- a/src/libexpr/pnix-deps.cc
++++ b/src/libexpr/pnix-deps.cc
+@@ -181,6 +181,54 @@ std::vector<std::pair<uint32_t, std::string>> eventsWithIds(Set s)
+     return out;
+ }
+ 
++bool allHold(
++    Set s,
++    const std::function<bool(Set)> & known,
++    const std::function<void(Set)> & learned,
++    const std::function<bool(uint32_t id, const std::string & key)> & eventHolds)
++{
++    /* Each set is looked into once: a union after both its parts held, a
++       list event by event. A set shared by many values is checked once. */
++    std::vector<std::pair<Set, bool>> todo{{s, false}};
++    std::vector<std::pair<uint32_t, std::string>> list;
++    while (!todo.empty()) {
++        auto [t, expanded] = todo.back();
++        if (t == 0 || known(t)) {
++            todo.pop_back();
++            continue;
++        }
++        Union u;
++        list.clear();
++        {
++            auto & r = registry();
++            std::lock_guard lock(r.mutex);
++            u = r.unions[t];
++            if (!u.left) {
++                static thread_local std::vector<const std::string *> byId;
++                if (byId.size() != r.events.size()) {
++                    byId.assign(r.events.size(), nullptr);
++                    for (auto & [key, id] : r.events)
++                        byId[id] = &key;
++                }
++                for (auto id : r.sets[t])
++                    list.emplace_back(id, *byId[id]);
++            }
++        }
++        if (u.left && !expanded) {
++            todo.back().second = true;
++            todo.push_back({u.left, false});
++            todo.push_back({u.right, false});
++            continue;
++        }
++        todo.pop_back();
++        for (auto & [id, key] : list)
++            if (!eventHolds(id, key))
++                return false;
++        learned(t);
++    }
++    return true;
++}
++
+ std::vector<std::string> events(Set s)
+ {
+     auto & r = registry();
+diff --git a/src/libexpr/pnix-records.cc b/src/libexpr/pnix-records.cc
+index 8eb6da5..ccb37a0 100644
+--- a/src/libexpr/pnix-records.cc
++++ b/src/libexpr/pnix-records.cc
+@@ -15,6 +15,7 @@
+ #include "nix/expr/root-value.hh"
+ #include "nix/expr/eval-gc.hh"
+ #include <unordered_map>
++#include <unordered_set>
+ #include <vector>
+ 
+ namespace nix::pnixdeps {
+@@ -87,6 +88,8 @@ std::unordered_map<std::string, uint64_t> firstFails;
+ /* Whether each event still holds, for the current request. */
+ std::mutex heldMutex;
+ std::unordered_map<uint32_t, bool> held;
++/* Sets found to hold in this request. */
++std::unordered_set<Set> heldSets;
+ 
+ bool takeable(const Value & v)
+ {
+@@ -351,6 +354,7 @@ void newRequest()
+     {
+         std::lock_guard lock(heldMutex);
+         held.clear();
++        heldSets.clear();
+     }
+     /* Names hold for one request: the values named in it may be freed
+        after it. */
+@@ -368,29 +372,31 @@ void newRequest()
+ 
+ bool holds(EvalState & state, Set s)
+ {
+-    for (auto & [eventId, key] : eventsWithIds(s)) {
++    auto known = [&](Set t) {
++        std::lock_guard lock(heldMutex);
++        return heldSets.contains(t);
++    };
++    auto learned = [&](Set t) {
++        std::lock_guard lock(heldMutex);
++        heldSets.insert(t);
++    };
++    return allHold(s, known, learned, [&](uint32_t eventId, const std::string & key) {
+         {
+             std::lock_guard lock(heldMutex);
+-            if (auto i = held.find(eventId); i != held.end()) {
+-                if (!i->second)
+-                    return false;
+-                continue;
+-            }
++            if (auto i = held.find(eventId); i != held.end())
++                return i->second;
+         }
+         bool ok = state.pnixEventHolds(key);
+         {
+             std::lock_guard lock(heldMutex);
+             held.emplace(eventId, ok);
+         }
+-        if (!ok) {
+-            if (debug) {
+-                std::lock_guard lock(firstFailMutex);
+-                firstFails[key]++;
+-            }
+-            return false;
++        if (!ok && debug) {
++            std::lock_guard lock(firstFailMutex);
++            firstFails[key]++;
+         }
+-    }
+-    return true;
++        return ok;
++    });
+ }
+ 
+ bool tryTake(EvalState & state, uint32_t id, Value & v, Value * real)
 diff --git a/src/libflake/flake.cc b/src/libflake/flake.cc
 index f4953dc..3925d3a 100644
 --- a/src/libflake/flake.cc

@@ -21,7 +21,10 @@ let
   userLookups = matching ".*\\$\\(id -u [^ ]+ 2> /dev/null\\).*" (linesOf "users");
 in
 {
-  imports = [ ./share-pkgs.nix ];
+  imports = [
+    ./share-pkgs.nix
+    ./shellcheck.nix
+  ];
 
   warnings =
     lib.optional (userDefaults != [ ] && recognizedDefaults == [ ])

@@ -140,6 +140,28 @@ drops its in-memory values when it grows past its limit instead of exiting.
   only from the few local files of a configuration. Recording them is the
   part of the prototype that decides whether a settings edit becomes cheap.
 
+## Step 1, measured
+
+`pnix-deps-prototype.patch`, behind `PNIX_DEPS=1`, records only: collectors
+in the fiber's evaluation context, sets on values (in the first word for
+values whose payload fits in the second, in a side table for the rest), and
+reads of local sources as events. A small NixOS system from a local flake,
+`toplevel.drvPath`, one core, the same `.drv` in every run:
+
+| | time |
+|---|---|
+| pnix without the patch | 1.95–2.5 s |
+| the patch, recording off | 1.97–2.5 s |
+| the patch, recording on | about 11% more |
+
+With recording on: 31 events (the files read from the local flake), 69
+distinct sets, 959,000 values carrying a set (424,000 of them in the side
+table), 43,000 unions of which 64 were computed rather than found in the
+memo. Sets stay few and small, as hoped; the cost is in the side table,
+which also is not sound (a copied value loses its set, and an address can be
+reused after collection). Strings, lists and functions need room for a set
+in the value itself, which removes the side table and its cost.
+
 ## The test: an oracle over history
 
 For many revisions of real flakes (this repository, public multi-host NixOS

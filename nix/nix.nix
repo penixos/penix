@@ -16,6 +16,7 @@ let
     ./patches/parallel-eval-by-default.patch
     ./patches/reuse-unchanged-answers.patch
     ./patches/infinite-recursion-like-upstream.patch
+    ./patches/pnix-deps-prototype.patch
   ];
 
   withoutSentry = old: {

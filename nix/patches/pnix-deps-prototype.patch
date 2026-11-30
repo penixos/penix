@@ -1,0 +1,440 @@
+Dependencies per value (prototype, recording only; PNIX_DEPS=1).
+
+While a thunk is forced, the fiber's evaluation context collects the
+reads of local sources and the dependency sets of the values it uses;
+the thunk's result keeps the set (in the upper half of the first word
+for values whose payload fits in the second, in a side table otherwise),
+and using the result adds its set to the user's collector.
+
+diff --git a/src/libexpr/eval.cc b/src/libexpr/eval.cc
+index de5ef66..1da7733 100644
+--- a/src/libexpr/eval.cc
++++ b/src/libexpr/eval.cc
+@@ -1,4 +1,5 @@
+ #include "nix/expr/eval.hh"
++#include "nix/expr/pnix-deps.hh"
+ #include "nix/expr/eval-error.hh"
+ #include "nix/expr/eval-settings.hh"
+ #include "nix/expr/primops.hh"
+@@ -376,6 +377,8 @@ EvalState::EvalState(
+     , attrSelects(make_ref<decltype(attrSelects)::element_type>())
+     , executor{make_ref<Executor>(settings)}
+ {
++    if (pnixdeps::enabled)
++        pnixReads->enabled = true;
+ #ifndef _WIN32
+     static std::once_flag stackSizeBumped;
+     std::call_once(stackSizeBumped, []() {
+@@ -3244,6 +3247,8 @@ bool Counter::enabled = getEnv("NIX_SHOW_STATS").value_or("0") != "0";
+ 
+ void EvalState::maybePrintStats()
+ {
++    if (pnixdeps::enabled && getEnv("PNIX_DEPS_STATS"))
++        pnixdeps::report();
+     if (Counter::enabled) {
+         // Make the final heap size more deterministic.
+ #if NIX_USE_BOEHMGC
+diff --git a/src/libexpr/include/nix/expr/eval-inline.hh b/src/libexpr/include/nix/expr/eval-inline.hh
+index 493ef78..a78b477 100644
+--- a/src/libexpr/include/nix/expr/eval-inline.hh
++++ b/src/libexpr/include/nix/expr/eval-inline.hh
+@@ -4,6 +4,7 @@
+ #include "nix/expr/print.hh"
+ #include "nix/expr/eval.hh"
+ #include "nix/util/signals.hh"
++#include "nix/expr/pnix-deps.hh"
+ #include "nix/expr/eval-error.hh"
+ #include "nix/expr/eval-settings.hh"
+ #include <exception>
+@@ -127,6 +128,7 @@ void ValueStorage<ptrSize, std::enable_if_t<detail::useBitPackedValueStorage<ptr
+         // The value we get here is only valid if we can set the
+         // thunk to pending.
+         auto p1_ = p1;
++        uint32_t outerDeps = 0;
+         try {
+ 
+             // Atomically set the thunk to "pending".
+@@ -147,6 +149,10 @@ void ValueStorage<ptrSize, std::enable_if_t<detail::useBitPackedValueStorage<ptr
+                 goto done;
+             }
+ 
++            if (pnixdeps::enabled) {
++                outerDeps = EvalState::evalContext.pnixDeps;
++                EvalState::evalContext.pnixDeps = 0;
++            }
+             bool isApp = p1_ & discriminatorMask;
+             if (isApp) {
+                 auto left = untagPointer<Value *>(p0_);
+@@ -157,6 +163,12 @@ void ValueStorage<ptrSize, std::enable_if_t<detail::useBitPackedValueStorage<ptr
+                 auto expr = untagPointer<Expr *>(p1_);
+                 expr->eval(state, *env, (Value &) *this);
+             }
++            if (pnixdeps::enabled) {
++                auto own = EvalState::evalContext.pnixDeps;
++                pnixdeps::attach((Value &) *this, own);
++                EvalState::evalContext.pnixDeps = pnixdeps::unite(outerDeps, own);
++                return;
++            }
+         } catch (InfiniteRecursionError & e) {
+             /* Note: this is a separate handler (rather than a check
+                in the `catch (...)` below) because figuring out the
+@@ -164,6 +176,8 @@ void ValueStorage<ptrSize, std::enable_if_t<detail::useBitPackedValueStorage<ptr
+                rethrowing it, which is expensive to do for every
+                thunk that an error propagates through. */
+             state.fixupBlackHolePos(e, pos);
++            if (pnixdeps::enabled)
++                EvalState::evalContext.pnixDeps = pnixdeps::unite(outerDeps, EvalState::evalContext.pnixDeps);
+             /* Whether forcing a thunk recurses depends on what else
+                is being forced at the time, not on the thunk, so the
+                thunk is restored, as upstream Nix does, rather than
+@@ -173,12 +187,18 @@ void ValueStorage<ptrSize, std::enable_if_t<detail::useBitPackedValueStorage<ptr
+             finish(p0_, p1_);
+             throw;
+         } catch (StackOverflowError &) {
++            if (pnixdeps::enabled)
++                EvalState::evalContext.pnixDeps = pnixdeps::unite(outerDeps, EvalState::evalContext.pnixDeps);
+             finish(p0_, p1_);
+             throw;
+         } catch (Interrupted &) {
++            if (pnixdeps::enabled)
++                EvalState::evalContext.pnixDeps = pnixdeps::unite(outerDeps, EvalState::evalContext.pnixDeps);
+             finish(p0_, p1_);
+             throw;
+         } catch (...) {
++            if (pnixdeps::enabled)
++                EvalState::evalContext.pnixDeps = pnixdeps::unite(outerDeps, EvalState::evalContext.pnixDeps);
+             setStorage(new Value::Failed{.ex = std::current_exception()});
+             throw;
+         }
+@@ -195,6 +215,9 @@ done:
+         return force(state, pos);
+     if (InternalType(p0_ & 0xff) == tFailed)
+         std::rethrow_exception((std::bit_cast<Failed *>(p1))->ex);
++    if (pnixdeps::enabled)
++        if (auto deps = pnixdeps::get((const Value &) *this))
++            EvalState::evalContext.pnixDeps = pnixdeps::unite(EvalState::evalContext.pnixDeps, deps);
+ }
+ 
+ [[gnu::always_inline]]
+diff --git a/src/libexpr/include/nix/expr/eval.hh b/src/libexpr/include/nix/expr/eval.hh
+index 00890e8..02a5052 100644
+--- a/src/libexpr/include/nix/expr/eval.hh
++++ b/src/libexpr/include/nix/expr/eval.hh
+@@ -1262,6 +1262,12 @@ public:
+     struct EvalContext
+     {
+         std::shared_ptr<const Provenance> provenance;
++
++        /**
++         * The dependency set (pnix-deps.hh) collected while forcing the
++         * innermost thunk of this fiber.
++         */
++        uint32_t pnixDeps = 0;
+     };
+ 
+     /**
+diff --git a/src/libexpr/include/nix/expr/meson.build b/src/libexpr/include/nix/expr/meson.build
+index 83661f1..7f200de 100644
+--- a/src/libexpr/include/nix/expr/meson.build
++++ b/src/libexpr/include/nix/expr/meson.build
+@@ -20,6 +20,7 @@ headers = [ config_pub_h ] + files(
+   'eval-profiler.hh',
+   'eval-settings.hh',
+   'eval.hh',
++  'pnix-deps.hh',
+   'fetch-tree.hh',
+   'function-trace.hh',
+   'gc-small-vector.hh',
+diff --git a/src/libexpr/include/nix/expr/pnix-deps.hh b/src/libexpr/include/nix/expr/pnix-deps.hh
+new file mode 100644
+index 0000000..2de5731
+--- /dev/null
++++ b/src/libexpr/include/nix/expr/pnix-deps.hh
+@@ -0,0 +1,49 @@
++#pragma once
++///@file
++/**
++ * Dependencies per value (prototype, recording only). While a thunk is
++ * forced, the current evaluation context's collector gathers what it
++ * read and which values carrying dependencies it used; the thunk's
++ * result keeps that set, and using the result later adds the set to
++ * whoever uses it. Turned on with PNIX_DEPS=1.
++ */
++
++#include <cstdint>
++#include <string_view>
++
++namespace nix {
++struct Value;
++}
++
++namespace nix::pnixdeps {
++
++/** An interned, sorted set of events; 0 is the empty set. */
++using Set = uint32_t;
++
++extern bool enabled;
++
++/** The set holding one event, by key. */
++Set event(std::string_view key);
++
++/** The union of two sets. */
++Set uniteSlow(Set a, Set b);
++
++inline Set unite(Set a, Set b)
++{
++    if (b == 0 || a == b)
++        return a;
++    if (a == 0)
++        return b;
++    return uniteSlow(a, b);
++}
++
++/** The set a forced value carries. */
++Set get(const Value & v);
++
++/** Add `s` to what a forced value carries. */
++void attach(Value & v, Set s);
++
++/** Print counts to stderr (PNIX_DEPS_STATS). */
++void report();
++
++} // namespace nix::pnixdeps
+diff --git a/src/libexpr/include/nix/expr/value.hh b/src/libexpr/include/nix/expr/value.hh
+index 42dc245..acf1918 100644
+--- a/src/libexpr/include/nix/expr/value.hh
++++ b/src/libexpr/include/nix/expr/value.hh
+@@ -956,6 +956,27 @@ public:
+ 
+     void force(EvalState & state, PosIdx pos);
+ 
++    /**
++     * Values whose payload fits in the second word use only the low byte
++     * of the first; pnix keeps a value's dependency set (pnix-deps.hh) in
++     * its upper half.
++     */
++    bool pnixInlineDepsOk() const noexcept
++    {
++        return getPrimaryDiscriminator() == pdSingleDWord;
++    }
++
++    uint32_t pnixInlineDeps() const noexcept
++    {
++        return uint32_t(p0.load(std::memory_order_relaxed) >> 32);
++    }
++
++    void pnixSetInlineDeps(uint32_t set) noexcept
++    {
++        auto old = p0.load(std::memory_order_relaxed);
++        p0.store((old & 0xffffffffULL) | (PackedPointer(set) << 32), std::memory_order_release);
++    }
++
+ private:
+ 
+     /**
+diff --git a/src/libexpr/meson.build b/src/libexpr/meson.build
+index f2005e9..1e3273b 100644
+--- a/src/libexpr/meson.build
++++ b/src/libexpr/meson.build
+@@ -185,6 +185,7 @@ sources = files(
+   'eval-profiler.cc',
+   'eval-settings.cc',
+   'eval.cc',
++  'pnix-deps.cc',
+   'function-trace.cc',
+   'get-drvs.cc',
+   'json-to-value.cc',
+diff --git a/src/libexpr/paths.cc b/src/libexpr/paths.cc
+index fa9bd03..5c0e193 100644
+--- a/src/libexpr/paths.cc
++++ b/src/libexpr/paths.cc
+@@ -1,5 +1,6 @@
+ #include "nix/store/store-api.hh"
+ #include "nix/expr/eval.hh"
++#include "nix/expr/pnix-deps.hh"
+ #include "nix/util/mounted-source-accessor.hh"
+ #include "nix/fetchers/fetch-to-store.hh"
+ #include "nix/fetchers/fetchers.hh"
+@@ -56,6 +57,9 @@ struct PnixRecordingAccessor : ForwardingSourceAccessor
+ 
+     void note(std::string key, std::string digest)
+     {
++        if (pnixdeps::enabled)
++            EvalState::evalContext.pnixDeps =
++                pnixdeps::unite(EvalState::evalContext.pnixDeps, pnixdeps::event(key + "=" + digest));
+         std::lock_guard lock(log->mutex);
+         log->reads.emplace(std::move(key), std::move(digest));
+     }
+diff --git a/src/libexpr/pnix-deps.cc b/src/libexpr/pnix-deps.cc
+new file mode 100644
+index 0000000..59f0e24
+--- /dev/null
++++ b/src/libexpr/pnix-deps.cc
+@@ -0,0 +1,167 @@
++#include "nix/expr/pnix-deps.hh"
++#include "nix/expr/value.hh"
++
++#include <boost/unordered/concurrent_flat_map.hpp>
++
++#include <algorithm>
++#include <atomic>
++#include <cstdio>
++#include <cstdlib>
++#include <mutex>
++#include <string>
++#include <unordered_map>
++#include <vector>
++
++namespace nix::pnixdeps {
++
++bool enabled = [] {
++    auto v = std::getenv("PNIX_DEPS");
++    return v && *v && std::string(v) != "0";
++}();
++
++namespace {
++
++struct Registry
++{
++    std::mutex mutex;
++    std::vector<std::vector<uint32_t>> sets{{}};
++    std::unordered_map<std::string, uint32_t> events;
++    std::unordered_map<uint64_t, std::vector<Set>> byHash;
++};
++
++Registry & registry()
++{
++    static Registry r;
++    return r;
++}
++
++std::atomic<uint64_t> nrUnions{0}, nrUnionMisses{0}, nrAttached{0}, nrAttachedSide{0}, nrSideLookups{0};
++
++/* Values whose first word has no room for a set keep it here, keyed by
++   address. A bitmap in front of the table answers "no set" without a
++   lookup for almost every value. */
++constexpr size_t filterBits = size_t(1) << 24;
++std::atomic<uint64_t> filter[filterBits / 64];
++boost::concurrent_flat_map<const void *, Set> side;
++
++size_t filterIndex(const void * p)
++{
++    return (reinterpret_cast<uintptr_t>(p) >> 4) * 0x9E3779B97F4A7C15ULL >> (64 - 24);
++}
++
++uint64_t hashOf(const std::vector<uint32_t> & v)
++{
++    uint64_t h = 0xcbf29ce484222325ULL;
++    for (auto x : v)
++        h = (h ^ x) * 0x100000001b3ULL;
++    return h;
++}
++
++Set intern(std::vector<uint32_t> && elems)
++{
++    if (elems.empty())
++        return 0;
++    auto h = hashOf(elems);
++    auto & r = registry();
++    std::lock_guard lock(r.mutex);
++    auto & bucket = r.byHash[h];
++    for (auto id : bucket)
++        if (r.sets[id] == elems)
++            return id;
++    Set id = r.sets.size();
++    r.sets.push_back(std::move(elems));
++    bucket.push_back(id);
++    return id;
++}
++
++} // namespace
++
++void report()
++{
++    auto & r = registry();
++    std::lock_guard lock(r.mutex);
++    size_t total = 0, largest = 0;
++    for (auto & s : r.sets) {
++        total += s.size();
++        largest = std::max(largest, s.size());
++    }
++    std::fprintf(
++        stderr,
++        "pnix-deps: %zu events, %zu sets (%zu elements, largest %zu), %llu unions (%llu computed), "
++        "%llu values with a set (%llu in the side table), %llu side lookups\n",
++        r.events.size(),
++        r.sets.size(),
++        total,
++        largest,
++        (unsigned long long) nrUnions.load(),
++        (unsigned long long) nrUnionMisses.load(),
++        (unsigned long long) nrAttached.load(),
++        (unsigned long long) nrAttachedSide.load(),
++        (unsigned long long) nrSideLookups.load());
++}
++
++
++Set event(std::string_view key)
++{
++    uint32_t id;
++    {
++        auto & r = registry();
++        std::lock_guard lock(r.mutex);
++        auto [i, inserted] = r.events.try_emplace(std::string(key), r.events.size());
++        id = i->second;
++    }
++    return intern({id});
++}
++
++Set uniteSlow(Set a, Set b)
++{
++    nrUnions.fetch_add(1, std::memory_order_relaxed);
++    if (a > b)
++        std::swap(a, b);
++    thread_local std::unordered_map<uint64_t, Set> memo;
++    uint64_t key = (uint64_t(a) << 32) | b;
++    if (auto i = memo.find(key); i != memo.end())
++        return i->second;
++    nrUnionMisses.fetch_add(1, std::memory_order_relaxed);
++    std::vector<uint32_t> merged;
++    {
++        auto & r = registry();
++        std::lock_guard lock(r.mutex);
++        auto & x = r.sets[a];
++        auto & y = r.sets[b];
++        merged.reserve(x.size() + y.size());
++        std::set_union(x.begin(), x.end(), y.begin(), y.end(), std::back_inserter(merged));
++    }
++    auto result = intern(std::move(merged));
++    memo.emplace(key, result);
++    return result;
++}
++
++Set get(const Value & v)
++{
++    if (v.pnixInlineDepsOk())
++        return v.pnixInlineDeps();
++    if (!(filter[filterIndex(&v) / 64].load(std::memory_order_relaxed) >> (filterIndex(&v) % 64) & 1))
++        return 0;
++    nrSideLookups.fetch_add(1, std::memory_order_relaxed);
++    Set s = 0;
++    side.cvisit(&v, [&](auto & kv) { s = kv.second; });
++    return s;
++}
++
++void attach(Value & v, Set s)
++{
++    if (s == 0)
++        return;
++    nrAttached.fetch_add(1, std::memory_order_relaxed);
++    if (v.pnixInlineDepsOk()) {
++        v.pnixSetInlineDeps(unite(v.pnixInlineDeps(), s));
++        return;
++    }
++    nrAttachedSide.fetch_add(1, std::memory_order_relaxed);
++    auto i = filterIndex(&v);
++    filter[i / 64].fetch_or(uint64_t(1) << (i % 64), std::memory_order_relaxed);
++    side.insert_or_visit({&v, s}, [&](auto & kv) { kv.second = unite(kv.second, s); });
++}
++
++} // namespace nix::pnixdeps

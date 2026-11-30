@@ -1,0 +1,187 @@
+Cached files of an input's earlier revisions leave the evaluator.
+
+The resident evaluator keeps the values of files in the store across
+requests, since those files cannot change. Every pin bump brings a new
+store path, though, and the old one's values stayed cached for as long as
+the evaluator lived: on 40 commits of a real NixOS configuration, memory
+in use grew from 1.0 to 4.2 GiB, in steps at commits that bumped an input
+carrying its own nixpkgs.
+
+Each file evaluated or taken from the cache now stamps its store path with
+the current generation, and a lock that follows evaluation starts the
+next one. A lock answered from stored answers starts none, so serving
+answers never lets a flake's inputs go cold. Files of store paths no
+generation of the last eight used are dropped when a flake is locked.
+
+diff --git a/src/libexpr/eval.cc b/src/libexpr/eval.cc
+index 90be092..129c14c 100644
+--- a/src/libexpr/eval.cc
++++ b/src/libexpr/eval.cc
+@@ -292,6 +292,8 @@ EvalState::EvalState(
+     , sharedValues(make_ref<decltype(sharedValues)::element_type>())
+     , pnixIdentities(make_ref<PnixIdentities>())
+     , pnixReads(make_ref<PnixReads>())
++    , pnixStorePathUse(make_ref<decltype(pnixStorePathUse)::element_type>())
++    , pnixShareUse(make_ref<decltype(pnixShareUse)::element_type>())
+     , symbols(StaticEvalSymbols::staticSymbolTable())
+     , repair(NoRepair)
+     , storeFS(makeMountedSourceAccessor({
+@@ -1243,6 +1245,9 @@ void EvalState::evalFile(const SourcePath & path, Value & v, bool mustBeTrivial)
+         importResolutionCache->emplace(path, *resolvedPath);
+     }
+ 
++    if (pnixReads->enabled)
++        pnixNoteUse(*resolvedPath);
++
+     {
+         Value * v2 = nullptr;
+         fileEvalCache->cvisit(*resolvedPath, [&](auto & i) { v2 = *i.second; });
+@@ -1284,19 +1289,74 @@ bool EvalState::pnixRecorded(const SourcePath & path)
+     return pnixReadLog(abs.substr(0, abs.find('/', storeDir.size()))) != nullptr;
+ }
+ 
++static std::optional<std::string> storePathOf(const std::string & storeDir, const SourcePath & path)
++{
++    auto abs = path.path.abs();
++    auto prefix = storeDir + "/";
++    if (!abs.starts_with(prefix))
++        return std::nullopt;
++    return abs.substr(0, abs.find('/', prefix.size()));
++}
++
++/* How many evaluating generations a store path's files stay cached
++   without being used: enough for a few other flakes between two
++   evaluations of the same one. */
++static constexpr uint64_t pnixKeptGenerations = 8;
++
++void EvalState::pnixNoteUse(const SourcePath & path)
++{
++    pnixEvaluatedSinceLock.store(true, std::memory_order_relaxed);
++    if (auto storePath = storePathOf(store->storeDir, path)) {
++        auto generation = pnixGeneration.load(std::memory_order_relaxed);
++        pnixStorePathUse->insert_or_assign(std::move(*storePath), generation);
++    }
++}
++
++void EvalState::pnixNoteShare(const std::string & key)
++{
++    pnixEvaluatedSinceLock.store(true, std::memory_order_relaxed);
++    pnixShareUse->insert_or_assign(key, pnixGeneration.load(std::memory_order_relaxed));
++}
++
+ void EvalState::pnixResetChangingFiles()
+ {
++    if (pnixEvaluatedSinceLock.exchange(false, std::memory_order_relaxed))
++        pnixGeneration.fetch_add(1, std::memory_order_relaxed);
++    auto generation = pnixGeneration.load(std::memory_order_relaxed);
++    auto stale = [&](uint64_t used) { return used + pnixKeptGenerations < generation; };
++
+     /* A file in the store other than a local source's copy cannot change,
+-       so its value stays; everything else is evaluated again. */
++       so its value stays while it is in use; everything else is
++       evaluated again. */
+     auto changing = [&](const SourcePath & path) {
+-        auto abs = path.path.abs();
+-        auto storeDir = store->storeDir + "/";
+-        if (!abs.starts_with(storeDir))
++        auto storePath = storePathOf(store->storeDir, path);
++        if (!storePath)
+             return true;
+-        return pnixReadLog(abs.substr(0, abs.find('/', storeDir.size()))) != nullptr;
++        if (pnixReadLog(*storePath) != nullptr)
++            return true;
++        uint64_t used = 0;
++        pnixStorePathUse->cvisit(*storePath, [&](auto & kv) { used = kv.second; });
++        return stale(used);
+     };
+     importResolutionCache->erase_if([&](auto & kv) { return changing(kv.first) || changing(kv.second); });
+     fileEvalCache->erase_if([&](auto & kv) { return changing(kv.first); });
++    pnixStorePathUse->erase_if([&](auto & kv) { return stale(kv.second); });
++
++    std::vector<std::string> letGo;
++    pnixShareUse->erase_if([&](auto & kv) {
++        if (!stale(kv.second))
++            return false;
++        letGo.push_back(kv.first);
++        return true;
++    });
++    if (!letGo.empty()) {
++        std::lock_guard lock(pnixIdentities->mutex);
++        for (auto & key : letGo) {
++            sharedValues->erase(key);
++            pnixIdentities->scanned.erase(key);
++            std::erase_if(pnixIdentities->names, [&](auto & kv) { return kv.second.starts_with(key + "/"); });
++        }
++    }
+     inputCache->clear();
+     lookupPathResolved->clear();
+     rootFS->invalidateCache();
+diff --git a/src/libexpr/include/nix/expr/eval.hh b/src/libexpr/include/nix/expr/eval.hh
+index bd99d92..47f88be 100644
+--- a/src/libexpr/include/nix/expr/eval.hh
++++ b/src/libexpr/include/nix/expr/eval.hh
+@@ -402,7 +402,8 @@ public:
+      * Names that `builtins.pnixIdentity` gives the overlays of flake
+      * inputs shared through `sharedValues`, keyed by the closure's
+      * environment and expression. Those closures live in shared values, so
+-     * their addresses are never reused.
++     * their addresses are not reused while the value is shared; a shared
++     * value that is let go takes its names with it.
+      */
+     struct PnixIdentities
+     {
+@@ -498,6 +499,29 @@ public:
+ 
+     const ref<PnixReads> pnixReads;
+ 
++    /**
++     * By store path: the evaluating generation in which a file under it
++     * was last evaluated or taken from `fileEvalCache`. A generation is
++     * one lock of a flake followed by evaluation; locks answered without
++     * evaluating start none, so serving stored answers keeps nothing
++     * from going cold.
++     */
++    const ref<boost::concurrent_flat_map<std::string, uint64_t>> pnixStorePathUse;
++    std::atomic<uint64_t> pnixGeneration{0};
++    std::atomic<bool> pnixEvaluatedSinceLock{false};
++
++    /** Note that a file under a store path is used in this generation. */
++    void pnixNoteUse(const SourcePath & path);
++
++    /**
++     * By key: the evaluating generation in which `builtins.pnixShare` last
++     * used the key's shared value.
++     */
++    const ref<boost::concurrent_flat_map<std::string, uint64_t>> pnixShareUse;
++
++    /** Note that a shared value is used in this generation. */
++    void pnixNoteShare(const std::string & key);
++
+     std::shared_ptr<PnixReadLog> pnixReadLog(std::string_view storePath);
+ 
+     /** Whether `path` is in a local source whose reads are recorded. */
+@@ -796,7 +820,10 @@ public:
+ 
+     /**
+      * Like resetFileCache, but keeps the values of files in the store
+-     * that cannot change: everything but the copies of local sources.
++     * that cannot change: everything but the copies of local sources,
++     * and only while one of the last `pnixKeptGenerations` evaluating
++     * generations used them, so an input's earlier revisions are let go.
++     * Shared values (`builtins.pnixShare`) are let go the same way.
+      */
+     void pnixResetChangingFiles();
+ 
+diff --git a/src/libexpr/primops.cc b/src/libexpr/primops.cc
+index 59d06b1..cb98c43 100644
+--- a/src/libexpr/primops.cc
++++ b/src/libexpr/primops.cc
+@@ -1292,6 +1292,8 @@ static void prim_pnixShare(EvalState & state, const PosIdx pos, Value ** args, V
+         v = *args[1];
+         return;
+     }
++    if (state.pnixReads->enabled)
++        state.pnixNoteShare(key);
+     Value * shared = nullptr;
+     state.sharedValues->try_emplace_and_cvisit(
+         key,

@@ -157,11 +157,11 @@ in
     rust-fmt = pkgs.runCommand "pnix-rust-fmt" { nativeBuildInputs = [ pkgs.rustfmt ]; } ''
       cd ${import ../src/rust-workspace.nix { inherit lib; }}
       rustfmt --check --edition 2024 src/pnix-harness/src/main.rs src/pnix-evald/src/main.rs src/pnix-evald/src/bin/pnixos-rebuild.rs src/pnix-nix/src/main.rs src/pnix-darwin/src/main.rs
-      rustfmt --check --edition 2024 ${../src/pnix-units/main.rs}
+      rustfmt --check --edition 2024 ${../src/pnix-units/main.rs} ${../src/pnix-etc/main.rs}
       touch $out
     '';
-    pnix-units-clippy =
-      pkgs.runCommand "pnix-units-clippy"
+    pnix-units-etc-clippy =
+      pkgs.runCommandCC "pnix-units-etc-clippy"
         {
           nativeBuildInputs = [
             pkgs.clippy
@@ -170,6 +170,9 @@ in
         }
         ''
           clippy-driver --edition 2024 --deny warnings --emit=metadata --out-dir $TMPDIR ${../src/pnix-units/main.rs}
+          clippy-driver --edition 2024 --deny warnings --emit=metadata --out-dir $TMPDIR ${../src/pnix-etc/main.rs}
+          rustc --edition 2024 --test -o $TMPDIR/pnix-etc-tests ${../src/pnix-etc/main.rs}
+          $TMPDIR/pnix-etc-tests
           touch $out
         '';
     nix-fmt =

@@ -10,7 +10,10 @@ let
   });
 in
 {
-  imports = [ ../pnixos/modules/units.nix ];
+  imports = [
+    ../pnixos/modules/units.nix
+    ./etc.nix
+  ];
 
   options.pnixos.skipUnchangedUserSwitch = lib.mkOption {
     type = lib.types.bool;

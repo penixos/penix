@@ -98,7 +98,13 @@ pnixos
   checks = forAllSystems (
     system:
     tools.${system}.checks
-    // lib.optionalAttrs (lib.hasSuffix "-linux" system) (pnixos.lib.pnixos.checks system)
+    // lib.optionalAttrs (lib.hasSuffix "-linux" system) (
+      pnixos.lib.pnixos.checks system
+      // import ./nixos-checks.nix {
+        inherit lib nixpkgs system;
+        inherit (self.nixosModules) fast;
+      }
+    )
   );
 
   devShells = forAllSystems (system: {

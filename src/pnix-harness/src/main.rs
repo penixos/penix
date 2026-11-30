@@ -221,9 +221,7 @@ fn dispatch(args: &[String]) -> Result<bool, String> {
                     substitute: flags.get("substitute").unwrap_or("python3").to_owned(),
                     nixpkgs_tarball: flags
                         .value_or_env("nixpkgs-url", "PNIX_HARNESS_NIXPKGS_URL")
-                        .zip(
-                            flags.value_or_env("nixpkgs-narhash", "PNIX_HARNESS_NIXPKGS_NARHASH"),
-                        ),
+                        .zip(flags.value_or_env("nixpkgs-narhash", "PNIX_HARNESS_NIXPKGS_NARHASH")),
                 },
             )
         }

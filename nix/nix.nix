@@ -27,6 +27,7 @@ let
     ./patches/regions-for-the-locked-flake.patch
     ./patches/dependencies-per-input.patch
     ./patches/inputs-carry-their-version.patch
+    ./patches/kept-sets-are-names.patch
   ];
 
   withoutSentry = old: {

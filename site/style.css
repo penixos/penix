@@ -267,20 +267,25 @@ h1 {
 }
 
 .act .text {
-  grid-area: 1 / 1 / 2 / 6;
+  grid-area: 1 / 1 / 2 / 8;
 }
 
 .act .stage {
-  grid-area: 1 / 6 / 2 / 13;
+  grid-area: 1 / 8 / 2 / 13;
   height: 72vh;
 }
 
 .act.flip .text {
-  grid-area: 1 / 8 / 2 / 13;
+  grid-area: 1 / 6 / 2 / 13;
 }
 
 .act.flip .stage {
-  grid-area: 1 / 1 / 2 / 8;
+  grid-area: 1 / 1 / 2 / 6;
+}
+
+.act .text > p,
+.act .text > h2 {
+  max-width: 38rem;
 }
 
 .kicker {
@@ -340,6 +345,11 @@ h2 {
 
 .numbers .us {
   color: var(--hot);
+}
+
+.numbers .x {
+  color: var(--hot);
+  font-weight: 600;
 }
 
 .note {

@@ -57,7 +57,7 @@
 
   <main class="doc" data-calm>
     <h1>pnix documentation</h1>
-    <p class="intro">pnix is Determinate's Nix with patches and tools for speed, and PnixOS is a minimal NixOS built on it. This page covers installing pnix, what its <code>nix</code> does differently, the library functions and modules the flake exports, PnixOS, and the checks every change has to pass.</p>
+    <p class="intro">pnix is Determinate's Nix with patches and tools for speed, and PnixOS is a minimal OS built on it. This page covers installing pnix, what its <code>nix</code> does differently, the library functions and modules the flake exports, PnixOS, and the checks every change has to pass.</p>
     <p>Some things never change, whatever pnix does to be faster. It produces the same <code>.drv</code> for every expression, so output paths match and cache.nixos.org keeps serving them. The language behaves the same, laziness included. The store on disk, the daemon protocol and the <code>flake.lock</code> format are upstream's, so <code>nixos-rebuild</code>, nix-direnv and nix-output-monitor keep working, and upstream Nix can take over a pnix store at any time.</p>
 
     <section aria-labelledby="install">
@@ -66,7 +66,10 @@
 <pre><code>nix shell github:pnixos/pnix
 nix build .#your-package</code></pre>
       <p><code>nix shell</code> puts pnix's <code>nix</code> first on your <code>PATH</code> for that shell. Inside a flake, <code>nix build</code>, <code>nix eval</code>, <code>nix develop</code>, <code>nix shell</code> and <code>nix run</code> then go through the resident evaluator, which starts on first use and exits after 5 minutes without a request. Its answers are kept on disk, so a fresh evaluator still reuses them.</p>
-      <p class="aside">There is no binary cache for pnix yet, so the first run builds Nix from source, which takes a while.</p>
+      <p class="aside">pnix's packages come from its binary cache, so nothing compiles. Trust it once in your Nix configuration:</p>
+<pre><code>extra-substituters = https://cache.pnix.dev
+extra-trusted-public-keys = pnix-cache-1:xO+EQ7sSLhSXLxFDK6eMaQZlCHt8Zc5Y7mdbJiBs4v4=</code></pre>
+      <p>On NixOS and nix-darwin, put the same two settings in <code>nix.settings</code>.</p>
 
       <h3>On NixOS</h3>
 <pre><code>{
@@ -191,11 +194,13 @@ nix build .#your-package</code></pre>
       <h3>Parallel evaluation by default</h3>
       <p>Determinate's evaluator can use several threads, but its <code>eval-cores</code> setting defaults to 1. In pnix it defaults to 0, all cores, for every <code>nix</code> command, not only those the evaluator answers. A full evaluation of a nix-darwin configuration with home-manager took 9.9&nbsp;s on one core and 6.2&nbsp;s on ten. Set <code>eval-cores = 1</code> to go back.</p>
       <h3>nixosModules.fast</h3>
-      <p>This module works on any NixOS machine and makes two changes.</p>
+      <p>This module works on any NixOS machine and makes four changes. The system it builds is the same as without it.</p>
+      <p>It shares the system's package set, as described in <a href="#package-sets">Shared package sets</a>.</p>
       <p>NixOS builds its <code>system-units</code>, <code>user-units</code> and <code>initrd-units</code> trees with a shell script that starts a process for every symlink, which cost 1.25&nbsp;s of CPU for 423 units. <code>nixosModules.fast</code> builds them with <code>pnix-units</code>, one Rust process. The <code>pnixos-units-equivalence</code> check builds all three trees both ways and requires them to be identical, and the derivations are built locally, so nothing is lost from the binary cache.</p>
-      <p>The module also applies a patched <code>switch-to-configuration</code> that leaves each user's systemd manager alone when nothing it runs from the system changed. It compares user units and generators, the user manager's configuration, user tmpfiles rules and systemd itself, by content. A user whose previous switch did not finish still switches. Reloading every logged-in user's manager cost about 500&nbsp;ms per user on every switch, no-ops included. <code>pnixos.skipUnchangedUserSwitch = false</code> turns this off.</p>
+      <p>NixOS's <code>/etc</code> tree is built the same way: nixpkgs' script runs <code>dirname</code>, <code>mkdir</code> and <code>ln</code> for every entry, about 0.6&nbsp;s of every system build on a server with a few hundred entries, and <code>pnix-etc</code> does the same operations in one process. <code>nixos-etc-equivalence</code> builds a configuration's <code>/etc</code> both ways, with copied files, nested targets, names with spaces and tabs, globs and duplicates, and requires them to be identical.</p>
+      <p>The module also applies a patched <code>switch-to-configuration</code> that leaves each user's systemd manager alone when nothing it runs from the system changed. It compares user units and generators, the user manager's configuration, user tmpfiles rules and systemd itself, by content. A user whose previous switch did not finish still switches. Reloading every logged-in user's manager cost about 500&nbsp;ms per user on every switch, no-ops included. The patch is applied only when it applies to the <code>switch-to-configuration-ng</code> of your nixpkgs; otherwise the switch is built unchanged, so a nixpkgs update never fails to build. <code>pnixos.skipUnchangedUserSwitch = false</code> turns this off.</p>
       <h3>nix-darwin activation</h3>
-      <p><code>darwinModules.fast</code> puts shell functions in front of three commands nix-darwin's activation runs on every switch, <code>id -u</code>, <code>dscl . -create</code> and <code>defaults write</code>, and runs each only when it would change something. Settings changed by hand are still reset by the next switch. Under <code>sudo</code>, pnix's <code>nix</code> resolves flake builds as the invoking user, against that user's warm evaluator.</p>
+      <p><code>darwinModules.fast</code> puts shell functions in front of three commands nix-darwin's activation runs on every switch, <code>id -u</code>, <code>dscl . -create</code> and <code>defaults write</code>, and runs each only when it would change something. Settings changed by hand are still reset by the next switch. A command whose shape the functions do not recognize runs as usual, and the build warns when nix-darwin's commands stop matching. Under <code>sudo</code>, pnix's <code>nix</code> resolves flake builds as the invoking user, against that user's warm evaluator.</p>
       <table>
         <caption>A nix-darwin configuration with home-manager.</caption>
         <thead><tr><th scope="col"></th><th scope="col">before</th><th scope="col">pnix</th></tr></thead>
@@ -222,7 +227,14 @@ nix build .#your-package</code></pre>
 
     <section aria-labelledby="pnixos">
       <h2 id="pnixos">PnixOS</h2>
-      <p>PnixOS is a minimal NixOS built on pnix. It boots into Hyprland, logged in as a single user. <code>/etc/pnixos</code> is the git repository that holds the flake the system is rebuilt from.</p>
+      <h3>Bare PnixOS</h3>
+      <p>Bare PnixOS has no NixOS module system and no systemd as PID 1. A system is one attribute set, built into a unified kernel image, an initrd that mounts a squashfs store on a tmpfs root, and busybox init. The first boot makes a persistent partition for <code>/home</code>, Nix and apps, which download the first time you open them. The image is about 900&nbsp;MB and boots into Hyprland.</p>
+<pre><code>curl -fsSLO https://git.borodutch.com/pnixos/pnix/raw/branch/main/pnixos/vm.sh
+sh vm.sh --fresh</code></pre>
+      <p><code>vm.sh</code> downloads the latest image from cache.pnix.dev and boots it in a QEMU window on x86_64 Linux with KVM; <code>--fresh</code> starts from a blank virtual USB stick. <code>pnixos/flash.sh</code> writes the image to a real one. The welcome notification says how many seconds after the kernel started the desktop was ready.</p>
+
+      <h3>PnixOS on NixOS</h3>
+      <p>The NixOS-based PnixOS is a minimal NixOS built on pnix. It boots into Hyprland, logged in as a single user. <code>/etc/pnixos</code> is the git repository that holds the flake the system is rebuilt from.</p>
 <pre><code>nixosConfigurations.box = pnix.lib.pnixos.nixosSystem {
   system = "x86_64-linux";
   modules = [ ./hardware-configuration.nix ./host.nix ];
@@ -326,6 +338,7 @@ nix flake check           # build, test, lint and format checks</code></pre>
           <tr><th scope="row"><code>locked-flake-fingerprint-c-api</code></th><td>exposes the locked flake fingerprint the eval cache uses</td></tr>
           <tr><th scope="row"><code>parallel-eval-by-default</code></th><td>makes <code>eval-cores</code> default to all cores</td></tr>
           <tr><th scope="row"><code>prefetch-substituter-info</code></th><td>asks substituters about a whole build at once</td></tr>
+          <tr><th scope="row"><code>infinite-recursion-like-upstream</code></th><td>restores a value whose evaluation failed with infinite recursion, a stack overflow or an interrupt instead of keeping the failure, and reports threads waiting on each other as infinite recursion instead of hanging</td></tr>
           <tr><th scope="row"><code>fingerprint-locked-path-inputs</code></th><td>fingerprints locked <code>path:</code> inputs by their NAR hash instead of hashing the tree again</td></tr>
         </tbody>
       </table>

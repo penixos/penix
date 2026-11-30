@@ -1,4 +1,4 @@
-Values across revisions (PNIX_KEEP_VALUES=1).
+Values across revisions (opt-in: PNIX_KEEP_VALUES=1, while a stale-value bug is fixed).
 
 A resident evaluator keeps the values of named attributes (paths from a
 flake's outputs) with their dependency sets. Forcing a named attribute
@@ -18,7 +18,7 @@ index d3efe23..014ece7 100644
          state->state.pnixReads->enabled = true;
          nix::pnixdeps::enabled = std::getenv("PNIX_DEPS") == nullptr || std::string(std::getenv("PNIX_DEPS")) != "0";
 +        nix::pnixdeps::keepValues = nix::pnixdeps::enabled
-+                                    && (!std::getenv("PNIX_KEEP_VALUES") || std::string(std::getenv("PNIX_KEEP_VALUES")) != "0");
++                                    && std::getenv("PNIX_KEEP_VALUES") && std::string(std::getenv("PNIX_KEEP_VALUES")) == "1";
      }
      NIXC_CATCH_ERRS
  }
